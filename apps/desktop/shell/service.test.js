@@ -118,6 +118,6 @@ test("保存的数据环境实际传入宿主子进程且不会放开继承的�
 
 test("开发宿主拒绝企业构建目录并使用个人目录", () => {
   assert.throws(() => resolveBinary({platform:'darwin', packaged:false, buildRoot:'/forbidden/desktop'}), /个人版构建目录/);
-  assert.match(resolveBinary({platform:'darwin',packaged:false,buildRoot:undefined}), /\.cilai-personal-builds\/desktop\/target\/debug\/cilai-host-service$/);
+  assert.equal(resolveBinary({ platform: "darwin", packaged: false }), path.posix.join(require("./personal-build-location").personalBuildRoot(), "target/debug/cilai-host-service"));
   assert.equal(resolveBinary({platform:'win32',packaged:true,resourcesPath:'C:\\Personal\\resources'}), 'C:\\Personal\\resources\\sidecar\\cilai-host-service.exe');
 });
