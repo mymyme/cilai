@@ -25,7 +25,25 @@ function personalBuildRoot({ platform = process.platform, home = os.homedir() } 
   const paths = platform === 'win32' ? path.win32 : platform === 'darwin' ? path.posix : null;
   if (!paths) throw new Error(`个人桌面构建尚未支持 ${platform}`);
   if (typeof home !== 'string' || !paths.isAbsolute(home)) throw new Error('个人构建根需要明确的用户主目录');
-  const root = paths.resolve(home, '.cilai-personal-builds', 'desktop');
+  let root = paths.resolve(home, '.cilai-personal-builds', 'desktop');
+  if (platform === 'darwin') {
+    const readRoot = name => {
+      try { return fs.readFileSync(paths.join(home, '.config/cilai', name), 'utf8').trim(); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    };
+    const personal = readRoot('personal-build-storage-root');
+    const shared = readRoot('build-storage-root');
+    if (personal !== undefined && personal === shared) throw new Error('个人专用构建卷目录与公共目录重复');
+    const volumeRoot = personal ?? shared;
+    if (volumeRoot !== undefined) {
+      const mount = paths.dirname(volumeRoot);
+      if (paths.dirname(mount) !== '/Volumes' || fs.realpathSync(volumeRoot) !== volumeRoot ||
+          !fs.statSync(volumeRoot).isDirectory() || fs.statSync(mount).dev === fs.statSync('/Volumes').dev) {
+        throw new Error('登记的个人构建卷未挂载');
+      }
+      root = paths.join(volumeRoot, personal === undefined ? 'personal-desktop' : 'desktop');
+    }
+  }
   if (cloudPath.test(root)) throw new Error(`个人构建根必须位于本地非云同步目录：${root}`);
   return root;
 }

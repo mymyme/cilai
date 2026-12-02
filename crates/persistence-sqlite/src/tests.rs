@@ -113,6 +113,8 @@ const ROW_DELETED_TABLES: &[&str] = &[
     "business_tasks",
     "checksum_cache",
     "conflicts",
+    "conversation_task_bindings",
+    "conversation_work_classifications",
     "deliverable_acceptances",
     "deliverable_file_bindings",
     "deliverable_version_carriers",
@@ -2367,6 +2369,22 @@ fn deleting_a_project_removes_process_data_releases_workspaces_and_keeps_history
         .transact(|repositories| contexthub_application::create_project(repositories, &create))
         .unwrap();
 
+    let mut turn = ai_create_task_command("delete-conversation", "delete-run", "delete-task", 0);
+    turn.project_id = Some(create.project_id.clone());
+    persistence.finalize_ai_turn(&turn).unwrap();
+    let conversation_history = persistence.ai_runtime_state().unwrap();
+    persistence
+        .connection
+        .execute(
+            "INSERT INTO conversation_work_classifications(
+                classification_id,run_id,conversation_id,project_id,
+                classification_action,task_action,reason,confidence,raw_json,created_at)
+             VALUES ('unclassified-delete','unclassified-run','delete-conversation',?1,
+                     'unclassified','none','无需归类',1,'{}',3)",
+            [&create.project_id],
+        )
+        .unwrap();
+
     let events_before: i64 = persistence
         .connection
         .query_row("SELECT COUNT(*) FROM durable_events", [], |row| row.get(0))
@@ -2384,6 +2402,18 @@ fn deleting_a_project_removes_process_data_releases_workspaces_and_keeps_history
         .transact(|repositories| contexthub_application::delete_project(repositories, &delete))
         .unwrap();
     assert_eq!(summary.project_id, "project-delete-1");
+    assert_eq!(summary.removed_tasks, 1);
+    assert_eq!(persistence.ai_runtime_state().unwrap(), conversation_history);
+    let remaining_relationships: (i64, i64) = persistence
+        .connection
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM conversation_task_bindings WHERE project_id=?1),
+                    (SELECT COUNT(*) FROM conversation_work_classifications WHERE project_id=?1)",
+            [&create.project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(remaining_relationships, (0, 0));
     assert_eq!(
         summary
             .released_workspace_ids

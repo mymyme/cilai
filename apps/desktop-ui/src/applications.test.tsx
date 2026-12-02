@@ -17,11 +17,23 @@ const packaged: CapabilityCreationProject = {
   stateRevision: 1, errorReason: null, createdAt: 1, updatedAt: 1,
 };
 let projects: CapabilityCreationProject[];
+let listError: Error | null;
+const pluginState = { owner: "office-fixture", enabled: true, revision: 1 };
+const applicationCalls = () => invoke.mock.calls.filter(([,args]) => args?.method !== "office/pluginState");
 beforeEach(() => {
+  listError = null;
   projects = [packaged]; invoke.mockReset();
   listen.mockReset();listen.mockResolvedValue(()=>{});
   invoke.mockImplementation((command: string, args?: { method?: string }) => {
-    if (command === "app_server_request" && args?.method === "capabilityCreation/list") return Promise.resolve({ projects });
+    if (command === "app_server_request" && args?.method === "office/pluginState") return Promise.resolve(pluginState);
+    if (command === "app_server_request" && args?.method === "capabilityCreation/list") {
+      if (listError) {
+        const error = listError;
+        listError = null;
+        return Promise.reject(error);
+      }
+      return Promise.resolve({ projects });
+    }
     if (command === "personal_capability_upgrade") return Promise.resolve({ project: { ...projects[0], status: "installed", stateRevision: 2 } });
     if (command === "app_server_request" && args?.method === "capabilityCreation/preview") return Promise.resolve({ creationProjectId: packaged.creationProjectId, title: packaged.title, html: "<h1>检查</h1><script>window.parent.postMessage('blocked','*')</script>", contentDigest: "preview" });
     if (command === "personal_application_open") return Promise.resolve({ creationProjectId: packaged.creationProjectId, title: packaged.title, html: "<h1>已安装</h1>", contentDigest: "installed", installationRevision: 1 });
@@ -96,7 +108,7 @@ describe("个人应用", () => {
   it("直接读取本地应用，提供创建且不调用企业目录", async () => {
     const create = vi.fn(); render(<ApplicationsPage onMessage={vi.fn()} onCreate={create}/>);
     await screen.findByRole("button", { name: "文件检查，安装" });
-    expect(invoke.mock.calls).toEqual([["app_server_request", { method: "capabilityCreation/list", params: {} }]]);
+    expect(applicationCalls()).toEqual([["app_server_request", { method: "capabilityCreation/list", params: {} }]]);
     expect(screen.queryByText("企业应用")).toBeNull();
     expect(screen.queryByText("我的创建")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "创建" })); expect(create).toHaveBeenCalledOnce();
@@ -104,7 +116,7 @@ describe("个人应用", () => {
   });
 
   it("读取失败明确显示错误并支持重试，不冒充空目录", async () => {
-    invoke.mockRejectedValueOnce(new Error("本地资料读取失败"));
+    listError = new Error("本地资料读取失败");
     render(<ApplicationsPage onMessage={vi.fn()}/>);
     await screen.findByText("无法读取应用"); expect(screen.queryByText("还没有应用")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
@@ -115,7 +127,7 @@ describe("个人应用", () => {
     projects = [packaged, { ...packaged, creationProjectId: "capability_other", title: "知识卡片", status: "planned", packageDigest: null }];
     render(<ApplicationsPage onMessage={vi.fn()}/>); await screen.findByText("知识卡片");
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索应用" }), { target: { value: "知识" } });
-    expect(screen.queryByText("文件检查")).toBeNull(); expect(invoke).toHaveBeenCalledOnce();
+    expect(screen.queryByText("文件检查")).toBeNull(); expect(applicationCalls()).toHaveLength(1);
   });
 
   it("未安装页面只按只读沙箱预览，不走企业应用容器", async () => {
@@ -192,12 +204,13 @@ describe("个人应用", () => {
     const view = render(<ApplicationsPage active={false} onMessage={vi.fn()}/>); expect(invoke).not.toHaveBeenCalled();
     view.rerender(<ApplicationsPage active onMessage={vi.fn()}/>); await screen.findByText("文件检查");
     vi.useFakeTimers(); fireEvent.focus(window); fireEvent(document, new Event("visibilitychange"));
-    vi.advanceTimersByTime(120_000); expect(invoke).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(120_000); expect(applicationCalls()).toHaveLength(1);
   });
 
   it("本地资料变化后拒绝迟到目录覆盖", async () => {
     const responses: Array<(value: { projects: CapabilityCreationProject[] }) => void> = [];
-    invoke.mockImplementation(() => new Promise(resolve => responses.push(resolve)));
+    invoke.mockImplementation((_, args) => args?.method === "office/pluginState"
+      ? Promise.resolve(pluginState) : new Promise(resolve => responses.push(resolve)));
     const view = render(<ApplicationsPage profileId="first" onMessage={vi.fn()}/>);
     await waitFor(() => expect(responses).toHaveLength(1));
     view.rerender(<ApplicationsPage profileId="second" onMessage={vi.fn()}/>);
@@ -212,6 +225,18 @@ describe("个人应用", () => {
     render(<ApplicationsPage onMessage={message} onOpenIntentConsumed={consumed} openIntent={{ token: "old", kind: "application", applicationId: "enterprise-old", objectType: "record", objectId: "old", target: "detail" }}/>);
     await waitFor(() => expect(consumed).toHaveBeenCalledWith("old"));
     expect(message).toHaveBeenCalledWith("应用不可用。", "error");
-    expect(invoke).toHaveBeenCalledOnce();
+    expect(applicationCalls()).toHaveLength(1);
+  });
+
+  it("在系统插件中将 Office 状态写到当前个人资料", async () => {
+    const dispatch = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command, args) => args?.method === "office/setPluginState"
+      ? Promise.resolve({ ...pluginState, enabled: false, revision: 2 }) : dispatch(command, args));
+    render(<ApplicationsPage onMessage={vi.fn()}/>);
+    const toggle = await screen.findByRole("switch", { name: "Office 文档", checked: true });
+    fireEvent.click(toggle);
+    await screen.findByRole("switch", { name: "Office 文档", checked: false });
+    expect(invoke).toHaveBeenCalledWith("app_server_request", { method: "office/setPluginState",
+      params: { owner: pluginState.owner, expectedRevision: 1, enabled: false } });
   });
 });

@@ -30,6 +30,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::new_with_modalities(&["text"])
+    }
+
+    fn new_with_modalities(modalities: &[&str]) -> Self {
         let owner = fixture_root("official-responses");
         let profile = profile_data_root(&owner);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -110,7 +114,7 @@ impl Fixture {
         .unwrap();
         server.request_result("modelDescriptor/save", &json!({
             "connectionId":connection.connection_id,"modelId":"isolated-official-fixture","displayName":"本机Responses仿真模型",
-            "expectedRevision":null,"contextWindowTokens":null,"inputModalities":["text"],
+            "expectedRevision":null,"contextWindowTokens":null,"inputModalities":modalities,
             "defaultReasoningEffort":null,"supportedReasoningEfforts":[]
         })).unwrap();
         let manager = AiRuntimeManager::new();
@@ -325,6 +329,15 @@ fn peer_closed_while_held(socket: &TcpStream, hold: &AtomicBool, stop: &AtomicBo
 fn respond(socket: &mut TcpStream, body: &Value, subagent: Option<&str>) {
     let mut events = vec![json!({"type":"response.created","response":{"id":"fixture-response"}})];
     let inputs = body["input"].as_array().unwrap();
+    if body.to_string().contains("MULTI_IMAGE_FIXTURE_V1") {
+        let images = inputs
+            .iter()
+            .filter_map(|item| item["content"].as_array())
+            .flatten()
+            .filter(|part| part["type"] == "input_image")
+            .count();
+        assert_eq!(images, 9);
+    }
     let latest_user = inputs
         .iter()
         .rposition(|item| item["type"] == "message" && item["role"] == "user")
@@ -392,6 +405,13 @@ fn respond(socket: &mut TcpStream, body: &Value, subagent: Option<&str>) {
         };
         let mut args =
             json!({"schemaVersion":1,"reply":reply,"waitingForInput":null,"artifactPaths":[]});
+        if inputs[latest_user]
+            .to_string()
+            .contains("WORK_INPUT_FIXTURE_V1")
+        {
+            args["waitingForInput"] =
+                json!({"question":"预算是多少？","impact":"等待预算后完成报价"});
+        }
         if tool["parameters"]["properties"].get("decision").is_some() {
             args.as_object_mut().unwrap().extend(serde_json::from_value::<serde_json::Map<String,Value>>(json!({"decision":"unclassified","taskId":"","taskTitle":"","objective":"","expectedOutput":"","completionCriteria":"","conversationStatus":"","stage":"","outcomeTitle":"","outcomeSummary":"","reason":"隔离协议验证","confidence":1.0})).unwrap());
         }
@@ -1651,6 +1671,49 @@ fn seed_memory_read_marker(root: &Path, marker: &str) {
 }
 
 #[test]
+fn official_runtime_sends_nine_images_to_the_selected_model() {
+    use crate::ai_runtime::{AttachmentChunkRequest, AttachmentCreateRequest};
+    use base64::Engine as _;
+    let _guard = crate::supervisor::app_server_test_guard();
+    let f = Fixture::new_with_modalities(&["text", "image"]);
+    f.validate_tools();
+    let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQzdwMAAH4AUKL1SPPAAAAAElFTkSuQmCC").unwrap();
+    let mut attachments = Vec::new();
+    for index in 0..9 {
+        let attachment = f
+            .manager
+            .create_attachment(AttachmentCreateRequest {
+                file_name: format!("附件-{index}.png"),
+                mime_type: "image/png".into(),
+                size_bytes: png.len() as u64,
+            })
+            .unwrap();
+        f.manager
+            .append_attachment_chunk(AttachmentChunkRequest {
+                attachment_id: attachment.attachment_id.clone(),
+                offset: 0,
+                bytes: png.clone(),
+                complete: true,
+            })
+            .unwrap();
+        attachments.push(attachment.attachment_id);
+    }
+    let snapshot = serde_json::to_value(f.manager.live_snapshot()).unwrap();
+    let started = f.manager.start_conversation_with_application_context(serde_json::from_value(json!({
+        "title":"九图原生运行验收","conversationType":"direct","mode":"discuss","agentId":snapshot["agents"][0]["agentId"],
+        "context":{"workspaceRoot":""},"content":"MULTI_IMAGE_FIXTURE_V1 核对图片","clientMessageId":"multi-image-official-fixture",
+        "modelSelection":{"connectionId":f.connection.connection_id,"modelId":"isolated-official-fixture","reasoningEffort":null},
+        "modelOverride":"isolated-official-fixture","executionTarget":"model","permissionMode":"read-only","attachmentIds":attachments
+    })).unwrap(), None, None, None).unwrap();
+    assert_eq!(
+        completed_run(&f.manager, &started.run.run_id)["status"],
+        "completed"
+    );
+    f.assert_released();
+    f.manager.shutdown_checked().unwrap();
+}
+
+#[test]
 fn official_personal_assistant_has_only_coordination_tools_and_one_natural_reply() {
     let _guard = crate::supervisor::app_server_test_guard();
     let f = Fixture::new();
@@ -1680,6 +1743,93 @@ fn official_personal_assistant_has_only_coordination_tools_and_one_natural_reply
             .filter(|message| message["role"] == "assistant")
             .count(),
         1
+    );
+    f.assert_released();
+    f.manager.shutdown_checked().unwrap();
+}
+
+#[test]
+fn official_work_input_returns_the_original_supplement_to_the_waiting_conversation() {
+    let _guard = crate::supervisor::app_server_test_guard();
+    let f = Fixture::new();
+    f.validate_tools();
+    let session = f.manager.conversation_session().unwrap().session_id;
+    f.manager.ensure_personal_assistant(&session).unwrap();
+    let snapshot = serde_json::to_value(f.manager.live_snapshot()).unwrap();
+    let started = f.manager.start_conversation_with_application_context(serde_json::from_value(json!({
+        "title":"补答原任务验收","conversationType":"task","mode":"edit","agentId":snapshot["agents"][0]["agentId"],
+        "context":{"workspaceRoot":""},"content":"WORK_INPUT_FIXTURE_V1 准备报价","clientMessageId":"official-work-input",
+        "modelSelection":{"connectionId":f.connection.connection_id,"modelId":"isolated-official-fixture","reasoningEffort":null},
+        "modelOverride":"isolated-official-fixture","executionTarget":"model","permissionMode":"request","planning":false
+    })).unwrap(),None,None,None).unwrap();
+    let conversation = &started.run.conversation_id;
+    let original_run = &started.run.run_id;
+    assert_eq!(
+        completed_run(&f.manager, original_run)["waitingForInput"]["question"],
+        "预算是多少？"
+    );
+    let manager = f.manager.clone();
+    f.manager
+        .set_personal_assistant_dispatch(Arc::new(move |command, args| {
+            assert_eq!(command, "ai_message_send");
+            let request = serde_json::from_value(args["request"].clone()).unwrap();
+            let run = manager.send_message_with_application_context(request, None, None, None)?;
+            Ok(serde_json::to_value(run).unwrap())
+        }));
+    let message = format!("pa-work-{}", uuid::Uuid::new_v4());
+    let content = "预算五千元。\n请按原任务继续。";
+    let sent =
+        f.manager
+            .supplement_personal_assistant_work(&session, original_run, &message, content);
+    f.manager
+        .set_personal_assistant_dispatch(Arc::new(|_, _| Err("unexpected_dispatch".into())));
+    let sent = sent.unwrap();
+    assert_eq!(sent["conversationId"], *conversation);
+    let run_id = sent["runId"].as_str().unwrap();
+    assert_eq!(
+        completed_run(&f.manager, run_id)["responseToWorkRunId"],
+        *original_run
+    );
+    let replay = f
+        .manager
+        .supplement_personal_assistant_work(&session, original_run, &message, content)
+        .unwrap();
+    assert_eq!(replay["runId"], run_id);
+    let stale_message = format!("pa-work-{}", uuid::Uuid::new_v4());
+    assert_eq!(
+        f.manager
+            .supplement_personal_assistant_work(&session, original_run, &stale_message, content)
+            .unwrap_err(),
+        "personal_assistant_work_input_stale"
+    );
+    let view = f
+        .manager
+        .personal_assistant_view(&session, None, None)
+        .unwrap();
+    let displayed = view["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["messageId"] == message)
+        .unwrap();
+    assert_eq!(displayed["content"], content);
+    let requests = (0..f.count.load(Ordering::Acquire)).map(|index| {
+        serde_json::from_slice::<Value>(
+            &fs::read(f.owner.join(format!("fixture-request-{index}.json"))).unwrap(),
+        )
+        .unwrap()
+    });
+    assert!(
+        requests
+            .into_iter()
+            .any(|request| request["input"].as_array().is_some_and(|inputs| {
+                inputs.iter().any(|item| {
+                    item["role"] == "user"
+                        && item["content"]
+                            .as_array()
+                            .is_some_and(|parts| parts.iter().any(|part| part["text"] == content))
+                })
+            }))
     );
     f.assert_released();
     f.manager.shutdown_checked().unwrap();

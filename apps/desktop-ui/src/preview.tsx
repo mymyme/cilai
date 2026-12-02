@@ -48,11 +48,12 @@ export interface FilePreviewPaneProps {
   file: WorkspaceFileItem;
   serviceScope?: string | null;
   view: PreviewView;
+  continuous?: boolean;
   onViewAvailabilityChange: (available: boolean) => void;
 
 }
 
-export function FilePreviewPane({ workspaceId, workspaceKind, localRoot, hostPlatform, file, serviceScope, view, onViewAvailabilityChange }: FilePreviewPaneProps) {
+export function FilePreviewPane({ workspaceId, workspaceKind, localRoot, hostPlatform, file, serviceScope, view, continuous, onViewAvailabilityChange }: FilePreviewPaneProps) {
   const [retryRevision, setRetryRevision] = useState(0);
   const [applicationOpenError, setApplicationOpenError] = useState<string | null>(null);
   const localState = useFilePreview({ workspaceId, localFileId: file.localFileId, source: "local" }, localRoot, file.relativePath, hostPlatform, retryRevision, workspaceKind === "local", JSON.stringify([serviceScope,file.checksumAlgorithm,file.checksumValue]));
@@ -67,6 +68,7 @@ export function FilePreviewPane({ workspaceId, workspaceKind, localRoot, hostPla
         localRoot={localRoot}
         state={state}
         view={view}
+        continuous={continuous}
         onOpenApplication={() => {
           setApplicationOpenError(null);
           if (workspaceKind === "cloud_team") {
@@ -90,10 +92,11 @@ function hasRenderedView(format: PreviewFormat): boolean {
   return format === "markdown" || format === "html";
 }
 
-function PreviewBody({ state, onRetry, view, onOpenApplication, applicationOpenError }: {
+function PreviewBody({ state, onRetry, view, continuous, onOpenApplication, applicationOpenError }: {
   state: PreviewState;
   onRetry: () => void;
   view: PreviewView;
+  continuous?: boolean;
   onOpenApplication: () => void;
   applicationOpenError: string | null;
   localRoot: string;
@@ -137,13 +140,13 @@ function PreviewBody({ state, onRetry, view, onOpenApplication, applicationOpenE
     );
   }
   if (state.phase === "ready-text-page") {
-    return <div className="preview-document"><PagedTextPreview key={state.descriptor.ticketId} descriptor={state.descriptor} firstPage={state.firstPage} onRetry={onRetry}/></div>;
+    return <div className="preview-document"><PagedTextPreview key={state.descriptor.ticketId} descriptor={state.descriptor} firstPage={state.firstPage} continuous={continuous} onRetry={onRetry}/></div>;
   }
   const { descriptor, content } = state;
   const fillsPreview = descriptor.format === "html" && view === "rendered";
   return (
     <div className={`preview-document${fillsPreview ? " preview-document-html" : ""}`}>
-      <PreviewContent content={content} format={descriptor.format} view={view}/>
+      <PreviewContent content={content} format={descriptor.format} view={view} continuous={continuous}/>
     </div>
   );
 }
@@ -228,7 +231,7 @@ function ImagePreview({ bytes, contentType, name }: { bytes: ArrayBuffer; conten
     setUrl(current); setFailed(false);
     return () => URL.revokeObjectURL(current);
   }, [bytes, contentType]);
-  return failed ? <PreviewMessage title="图片无法解码"/> : <div className="preview-image-document">{url ? <img alt={name} onError={() => setFailed(true)} src={url}/> : null}</div>;
+  return failed ? <PreviewMessage title="图片无法解码"/> : <div className="preview-image-document">{url ? <img alt={name} data-copyable-image="" onError={() => setFailed(true)} src={url}/> : null}</div>;
 }
 function normalizeBinaryPayload(payload: ArrayBuffer | Uint8Array | number[]): ArrayBuffer {
   if (payload instanceof ArrayBuffer) return payload;
@@ -252,12 +255,12 @@ function ExternalApplicationChooser({ application, openError, onOpen }: {
   </div>;
 }
 
-function PreviewContent({ content, format, view }: { content: string; format: PreviewFormat; view: PreviewView }) {
+function PreviewContent({ content, format, view, continuous }: { content: string; format: PreviewFormat; view: PreviewView; continuous?: boolean }) {
   if (view === "source" || !hasRenderedView(format)) {
     return <pre className="preview-plain-text"><code>{content}</code></pre>;
   }
   if (format === "html") return <DocumentLayoutPreview format="html" input={content}/>;
-  return <FileMarkdownPreview content={content}/>;
+  return <FileMarkdownPreview content={content} continuous={continuous}/>;
 }
 
 function PreviewMessage({

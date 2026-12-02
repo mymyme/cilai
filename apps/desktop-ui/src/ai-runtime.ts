@@ -1111,7 +1111,6 @@ export function aiErrorMessage(error: unknown): string {
     ai_model_unavailable: "所选模型不在当前平台模型目录中。",
     ai_attachment_invalid: "附件为空、过大或文件名无效。",
     ai_attachment_type_unsupported: "仅支持 PNG、JPEG、WebP、GIF 图片，以及不超过 60 秒的 MP4、MOV、WebM 短视频。",
-    ai_attachment_count_exceeded: "一次最多添加 8 个附件。",
     ai_attachment_not_supported: "当前执行方式或模型尚未接通该附件类型，请检查模型能力和本地运行时。",
     ai_attachment_content_invalid: "附件内容与文件类型不一致。",
     ai_video_processor_unavailable: "未检测到 ffmpeg/ffprobe，暂时不能处理短视频。",

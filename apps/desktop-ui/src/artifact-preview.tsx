@@ -47,7 +47,7 @@ export function ArtifactVisual({ artifact, runId }: { artifact: ConversationArti
   const preview = useArtifactImagePreview(artifact, runId);
   if (artifact.artifactType !== "image") return <span aria-hidden="true" className="ai-artifact-visual"><FileIcon/></span>;
   return <span className={`ai-artifact-visual image${preview.error ? " unavailable" : preview.url ? "" : " loading"}`} title={preview.error || undefined}>
-    {preview.url ? <img alt="" onError={preview.fail} src={preview.url}/> : preview.error ? <span className="artifact-preview-error">{preview.error}</span> : <ImageMaterialIcon/>}
+    {preview.url ? <img alt="" data-copyable-image="" onError={preview.fail} src={preview.url}/> : preview.error ? <span className="artifact-preview-error">{preview.error}</span> : <ImageMaterialIcon/>}
   </span>;
 }
 
@@ -74,7 +74,7 @@ export function ImageArtifactLightbox({ activeIndex, artifacts, onChange, onClos
   });
   return createPortal(<div aria-label={`查看图片 ${artifactFileName(artifact.path!)}`} aria-modal="true" className="ai-artifact-lightbox" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} ref={modalRef} role="dialog">
     <figure>
-      {previewUrl ? <img alt={artifactFileName(artifact.path!)} src={previewUrl}/> : <span aria-label="正在加载图片" className="ai-run-image-loading"><ImageMaterialIcon/></span>}
+      {previewUrl ? <img alt={artifactFileName(artifact.path!)} data-copyable-image="" src={previewUrl}/> : <span aria-label="正在加载图片" className="ai-run-image-loading"><ImageMaterialIcon/></span>}
       <figcaption><strong>{artifactFileName(artifact.path!)}</strong>{artifacts.length > 1 ? <span>{activeIndex + 1} / {artifacts.length}</span> : null}</figcaption>
     </figure>
     <button aria-label="关闭图片预览" autoFocus className="close" onClick={onClose} type="button"><CloseIcon/></button>

@@ -21,6 +21,7 @@ import { PersonalPackageImport } from "./personal-package-import";
 import type { PersonalPackageImportTarget } from "./generated/protocol";
 import "./applications.css";
 import { PageVisibilityContext, usePageActive } from "./page-visibility";
+import { OfficePlugin } from "./office-plugin";
 
 type PersonalTab = {
   applicationId: string;
@@ -348,6 +349,7 @@ export function ApplicationsPage(props: {
         <button aria-label="刷新应用" disabled={loading || busyId !== null} onClick={() => void load()} title="刷新" type="button"><RefreshIcon/></button>
       </div></header>
       <div className="applications-toolbar"><SearchField ariaLabel="搜索应用" clearable onChange={setQuery} placeholder="搜索应用" value={query}/></div>
+      <OfficePlugin key={props.profileId} active={active} onMessage={props.onMessage}/>
       <PersonalProjects onEdit={setEditing} onManage={setManaging} onRun={setRunning} onExport={project => void exportPackage(project)} busyId={busyId}
         error={error} loading={loading} onInstall={setInstalling} onPreview={project => void open(project)} onRetry={() => void load()} projects={projects ?? []} query={query}/>
     </div> : null}

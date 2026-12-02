@@ -1,4 +1,3 @@
-import { MoreIcon } from "./icons";
 import { useEffect, useMemo, useState } from "react";
 import type { ProjectPortfolioItem, ProjectPortfolioListResult, ProjectPortfolioPhaseItem, ProjectSummary, WorkspaceSummary } from "./generated/protocol";
 import { rpc } from "./app-server-rpc";
@@ -41,8 +40,7 @@ export function ProjectPortfolioPage(props: { createIntent: number; deleteProjec
   const [pendingDelete, setPendingDelete] = useState<PortfolioItem | null>(null);
   // Bumped by the file page's 新建项目 entry so the same panel opens wherever the user started.
   useEffect(() => { if (props.createIntent > 0) setCreating(true); }, [props.createIntent]);
-  // 对话页的"移除项目"把删除请求转到这里：真实的数量和输入项目名确认都在这一页，
-  // 在别处另造一个删除路径只会让同一个动作有两套护栏。
+  // 对话页的“移除项目”复用项目列表的删除确认。
   useEffect(() => {
     if (props.deleteProjectId === null) return;
     const target = items.find((item) => item.project.projectId === props.deleteProjectId);
@@ -80,7 +78,11 @@ export function ProjectPortfolioPage(props: { createIntent: number; deleteProjec
       deliverableTotal={pendingDelete.deliverableCount}
       displayName={pendingDelete.project.displayName}
       onCancel={() => setPendingDelete(null)}
-      onDeleted={() => { setPendingDelete(null); setReloadToken((value) => value + 1); }}
+      onDeleted={({ projectId }) => {
+        setItems((current) => current.filter((item) => item.project.projectId !== projectId));
+        setPendingDelete(null);
+        setReloadToken((value) => value + 1);
+      }}
       onMessage={props.onMessage}
       projectId={pendingDelete.project.projectId}
       taskTotal={pendingDelete.taskTotal}/> : null}
@@ -172,7 +174,7 @@ function ProjectRow({ item, onProgress, onDelete, onEdit }: { item: PortfolioIte
     <td><time dateTime={new Date(item.project.updatedAt).toISOString()} title={auditMoment(item.project.updatedAt)}>{relativeDay(item.project.updatedAt)}</time></td>
     <td><span className="portfolio-row-actions">
       <button aria-label={`编辑项目 ${item.project.displayName}`} onClick={() => onEdit(item.project.projectId)} title="编辑项目" type="button"><EditIcon/></button>
-      <details className="inline-more"><summary aria-label={`更多项目操作 ${item.project.displayName}`}><MoreIcon/></summary><button aria-label={`删除项目 ${item.project.displayName}`} className="danger" onClick={() => onDelete(item)} title="删除项目" type="button"><TrashIcon/>删除</button></details>
+      <button aria-label={`删除项目 ${item.project.displayName}`} className="danger" onClick={() => onDelete(item)} title="删除项目" type="button"><TrashIcon/></button>
     </span></td>
   </tr>;
 }

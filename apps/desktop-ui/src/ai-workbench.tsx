@@ -1,3 +1,5 @@
+import { copyImageMenuItem, displayedImage } from "./image-clipboard";
+import type { ConversationFileScope, ConversationFileTarget } from "./conversation-secondary-screen";
 import { ContinueReplyButton, RunRecoveryStatus, useRunRecovery } from "./ai-run-recovery";
 import { ConversationFields,ConversationInput,conversationModelLabel } from "@cilai/app-ui/conversation";
 import { Fragment,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type SetStateAction } from "react";
@@ -105,6 +107,12 @@ interface Props {
     onConversationChange: (conversationId: string | null) => void;
     /** 本页最少要多宽。侧栏能拖也能收起，只有这里算得准，主界面据此决定浏览器让到什么程度。 */
     onMinWidthChange: (width: number) => void;
+  };
+  projectFiles?: {
+    open: boolean;
+    onScope: (scope: ConversationFileScope | null) => void;
+    onToggle: () => void;
+    onOpen: (scope: ConversationFileScope, target: ConversationFileTarget) => boolean;
   };
   workspace: WorkspaceSummary | null;
   workspaces?: WorkspaceSummary[];
@@ -736,6 +744,21 @@ export function AiWorkbenchPage(props: Props) {
   }, [snapshot.messages]);
   const persistedConversation = snapshot.conversations.find((item) => item.conversationId === selectedConversationId) ?? null;
   const conversation = pendingCreate ? null : persistedConversation;
+  const conversationId = conversation?.conversationId;
+  const conversationWorkspaceId = conversation?.context.workspaceId ?? null;
+  const conversationProjectId = conversation?.context.projectId ?? null;
+  const reportFileScope = props.projectFiles?.onScope;
+  useEffect(() => {
+    reportFileScope?.(pageActive && conversationId ? {
+      conversationId, projectId: conversationProjectId, workspaceId: conversationWorkspaceId,
+    } : null);
+  }, [reportFileScope, pageActive, conversationId, conversationProjectId, conversationWorkspaceId]);
+  const openInSecondary = useCallback((workspaceId: string, relativePath: string) => {
+    if (!conversationId) return false;
+    return props.projectFiles?.onOpen({
+      conversationId, projectId: conversationProjectId, workspaceId: conversationWorkspaceId,
+    }, { workspaceId, relativePath }) ?? false;
+  }, [props.projectFiles, conversationId, conversationProjectId, conversationWorkspaceId]);
   /*
    * 新建对话期间，上一个选中对话的消息、运行和排队内容都不属于眼前这段对话。
    * 起始状态与进行中的对话共用同一个消息区，这里不挡住，旧对话的内容就会混进新对话里。
@@ -895,7 +918,6 @@ export function AiWorkbenchPage(props: Props) {
   const selectedStarterProject = props.projects.find((project) => project.projectId === selectedStarterProjectId) ?? null;
   const starterProjectEditable = pendingCreate?.projectSelection === "editable";
   const starterPlaceholder = starterProjectEditable ? "描述任务、补充约束或粘贴内容…" : "输入问题、补充约束或下一步要求…";
-  const conversationProjectId = conversation?.context.projectId ?? null;
   const conversationProject = props.projects.find((project) => project.projectId === conversationProjectId) ?? null;
   const conversationInfoContext = conversation
     ? { ...conversation.context, projectId: conversationProjectId, projectName: conversationProject?.displayName ?? conversation.context.projectName }
@@ -1061,6 +1083,8 @@ export function AiWorkbenchPage(props: Props) {
     if (!conversation) return;
     const relativePath = linkedConversationPath(href);
     if (!relativePath) return;
+    if (conversation.context.workspaceId && (isPreviewablePath(relativePath) || isImagePath(relativePath))
+      && openInSecondary(conversation.context.workspaceId, relativePath)) return;
     const file = linkedConversationFile(href);
     if (isPreviewablePath(relativePath)) {
       if (!conversation.context.workspaceId) {
@@ -1106,7 +1130,7 @@ export function AiWorkbenchPage(props: Props) {
       relativePath,
       openMode: "finder",
     }).catch((error) => props.onMessage(`无法在${platformUi.fileManagerName}中显示：${String(error)}`, "error"));
-  }, [conversation, linkedConversationFile, linkedConversationPath, platformUi, props.onMessage, props.onOpenFile, props.onOpenWorkspacePath]);
+  }, [conversation, linkedConversationFile, linkedConversationPath, openInSecondary, platformUi, props.onMessage, props.onOpenFile, props.onOpenWorkspacePath]);
   const canOpenConversationLink = useCallback((href: string) => linkedConversationPath(href) !== null, [linkedConversationPath]);
   const openConversationLinkContextMenu = useCallback((event: React.MouseEvent, href: string) => {
     if (!conversation) return;
@@ -1167,11 +1191,16 @@ export function AiWorkbenchPage(props: Props) {
         },
       );
     }
+    if (event.target instanceof HTMLImageElement && event.target.hasAttribute("data-copyable-image")) {
+      items.unshift(copyImageMenuItem(displayedImage(event.target), props.onMessage));
+    }
     setContextMenu(openContextMenu(event, items));
   }, [conversation, linkedConversationPath, openConversationLink, platformUi, props.onMessage]);
   const openConversationArtifact = useCallback(async (runId: string, artifact: ConversationArtifact) => {
     if (!conversation || !artifact.path) return;
     const relativePath = artifact.version ? null : workspaceRelativePath(artifact.path, conversation.context.workspaceRoot);
+    if (relativePath && conversation.context.workspaceId && (isPreviewablePath(relativePath) || isImagePath(relativePath))
+      && openInSecondary(conversation.context.workspaceId, relativePath)) return;
     if (relativePath && isPreviewablePath(relativePath) && conversation.context.workspaceId) {
       const file = props.files.find((candidate) => workspacePathsEqual(candidate.relativePath, relativePath, conversation.context.workspaceRoot));
       if (file && isPreviewableFile(file)) {
@@ -1189,7 +1218,7 @@ export function AiWorkbenchPage(props: Props) {
     }
     void invoke("ai_artifact_open", { runId, artifactId: artifact.artifactId, openMode: "default" })
       .catch((error) => props.onMessage(`无法打开产物：${String(error)}`, "error"));
-  }, [conversation, platformUi, props.files, props.onMessage, props.onOpenFile, props.onOpenWorkspacePath]);
+  }, [conversation, openInSecondary, platformUi, props.files, props.onMessage, props.onOpenFile, props.onOpenWorkspacePath]);
   const openArtifactContextMenu = useCallback((event: React.MouseEvent, runId: string, artifact: ConversationArtifact) => {
     if (!artifact.path) return;
     if (!artifact.version && linkedConversationPath(artifact.path)) {
@@ -1208,6 +1237,9 @@ export function AiWorkbenchPage(props: Props) {
         .catch((error) => props.onMessage(`复制失败：${String(error)}`, "error"));
     } });
     if (platformUi) items.push({ label: `在${platformUi.fileManagerName}中显示`, onSelect: () => open("finder") });
+    if (event.target instanceof HTMLImageElement && event.target.hasAttribute("data-copyable-image")) {
+      items.unshift(copyImageMenuItem(displayedImage(event.target), props.onMessage));
+    }
     setContextMenu(openContextMenu(event, items));
   }, [conversation, linkedConversationPath, openConversationLinkContextMenu, platformUi, props.onMessage]);
   useLayoutEffect(() => {
@@ -1236,15 +1268,10 @@ export function AiWorkbenchPage(props: Props) {
       props.onMessage("本地 Codex 智能体当前只接收图片。", "error");
       return;
     }
-    const available = Math.max(0, 8 - draftAttachments.length);
-    if (!available) {
-      props.onMessage("一次最多添加 8 个附件。", "error");
-      return;
-    }
     setBusy(true);
     const staged: DraftAttachment[] = [];
     try {
-      for (const file of files.slice(0, available)) {
+      for (const file of files) {
         const attachment = await stageAiAttachment(file);
         staged.push({ attachment, previewUrl: URL.createObjectURL(file) });
       }
@@ -2616,6 +2643,10 @@ export function AiWorkbenchPage(props: Props) {
               data-tip={conversationInfoOpen ? "隐藏产物与来源" : "产物与来源"}
               type="button"><ArtifactsSourcesIcon open={conversationInfoOpen}/></button>
             <ConversationRailToggle expanded={conversationRailOpen} onToggle={() => setConversationRailOpen((current) => !current)}/>
+            {conversationId && (conversationProjectId || conversationWorkspaceId) && props.projectFiles ? <button
+              aria-controls="conversation-secondary-screen" aria-expanded={props.projectFiles.open} aria-label="项目文件"
+              className="ai-conversation-info-toggle" data-tip="项目文件" onClick={props.projectFiles.onToggle}
+              type="button"><FileIcon/></button> : null}
             {conversationStarted && props.aiBrowser
               ? <AiBrowserToggle onToggle={props.aiBrowser.onToggle} open={props.aiBrowser.open} state={props.aiBrowser.state}/>
               : null}
@@ -3367,7 +3398,7 @@ function ConversationInfoPanel({ context, runs, files, workspace, onRemoveMateri
       <ConversationInfoSectionHeader controls="ai-conversation-outputs" expanded={expanded.outputs} label="产物" onToggle={() => toggleSection("outputs")}/>
       {expanded.outputs ? <div className="ai-conversation-section-body" id="ai-conversation-outputs">
         {artifacts.length
-          ? <div className="ai-conversation-info-list">{artifacts.map(({ runId, artifact }) => <button aria-label={`打开产物 ${fileNameFromPath(artifact.path!)}`} className="ai-conversation-info-item" data-image={artifact.artifactType === "image" || undefined} key={artifact.artifactId} onClick={() => onOpenArtifact(runId, artifact)} onContextMenu={(event) => onContextArtifact(event, runId, artifact)} title={artifact.path!} type="button">
+          ? <div className="ai-conversation-info-list">{artifacts.map(({ runId, artifact }) => <button aria-label={`打开产物 ${fileNameFromPath(artifact.path!)}`} className="ai-conversation-info-item ai-conversation-info-row" data-image={artifact.artifactType === "image" || undefined} key={artifact.artifactId} onClick={() => onOpenArtifact(runId, artifact)} onContextMenu={(event) => onContextArtifact(event, runId, artifact)} title={artifact.path!} type="button">
             <ArtifactVisual artifact={artifact} runId={runId}/>
             <div><strong>{fileNameFromPath(artifact.path!)}</strong><small>{artifact.path}</small></div>
           </button>)}</div>

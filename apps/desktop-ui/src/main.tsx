@@ -1,3 +1,5 @@
+import { ImageContextMenu } from "./image-context-menu";
+import { ConversationFileDirectory, ConversationFilePreview, ConversationSecondaryScreen, useSecondaryFile, type ConversationFileScope, type ConversationFileTarget } from "./conversation-secondary-screen";
 import { StartupScreen } from "./startup-screen";
 import type { WorkSupplement } from "./assistant-work";
 import type { PersonalReminderIntent } from "./personal-records";
@@ -1095,6 +1097,34 @@ export function App() {
    * AI 浏览器占根网格最后一列。收起后列宽归零，那一列就不存在——它可能开很久，盖住内容
    * 等于这段时间工作台不能用。收起状态随浏览器停止而复位，下一轮重新出现。
    */
+  const [fileScope, setFileScope] = useState<ConversationFileScope | null>(null);
+  const [filePanes, setFilePanes] = useState<Record<string, { directory: boolean; tab: "file" | "browser"; workspaceId?: string; target?: ConversationFileTarget }>>({});
+  const fileScopeKey = fileScope ? JSON.stringify([recentScope, fileScope.conversationId]) : null;
+  const filePane = fileScopeKey ? filePanes[fileScopeKey] : null;
+  const allowedFileWorkspaces = (scope: ConversationFileScope) => {
+    const project = aiProjects.find(item => item.projectId === scope.projectId);
+    return workspaces.filter(item => item.workspaceKind === "local" && item.localStatus === "ready"
+      && (project ? project.workspaceIds.includes(item.workspaceId) : item.workspaceId === scope.workspaceId));
+  };
+  const fileWorkspaces = fileScope ? allowedFileWorkspaces(fileScope) : [];
+  const fileWorkspace = fileWorkspaces.find(item => item.workspaceId === (filePane?.workspaceId ?? fileScope?.workspaceId))
+    ?? fileWorkspaces[0] ?? null;
+  const selectedSecondaryTarget = filePane?.target && fileWorkspaces.some(item => item.workspaceId === filePane.target?.workspaceId)
+    ? filePane.target : null;
+  const secondaryFile = useSecondaryFile(page === "ai" ? selectedSecondaryTarget : null, fileScopeKey ?? "");
+  const previewWorkspace = selectedSecondaryTarget ? fileWorkspaces.find(item => item.workspaceId === selectedSecondaryTarget.workspaceId) : null;
+  const directoryOpen = page === "ai" && Boolean(filePane?.directory);
+  const updateFilePane = (change: NonNullable<typeof filePane> | ((pane: NonNullable<typeof filePane>) => NonNullable<typeof filePane>)) => {
+    if (!fileScopeKey) return;
+    setFilePanes(panes => ({ ...panes, [fileScopeKey]: typeof change === "function" ? change(panes[fileScopeKey] ?? { directory: false, tab: "file" }) : change }));
+  };
+  const openSecondaryFile = (scope: ConversationFileScope, target: ConversationFileTarget) => {
+    if (!allowedFileWorkspaces(scope).some(item => item.workspaceId === target.workspaceId)) return false;
+    const key = JSON.stringify([recentScope, scope.conversationId]);
+    setFilePanes(panes => ({ ...panes, [key]: { ...panes[key], directory: panes[key]?.directory ?? false, tab: "file", target } }));
+    setAiBrowserCollapsed(true);
+    return true;
+  };
   const aiBrowserState = useAiBrowserState();
   const [aiBrowserCollapsed, setAiBrowserCollapsed] = useState(true);
   /*
@@ -1106,8 +1136,8 @@ export function App() {
   const aiBrowserHasTabs = aiBrowserState.tabs.some(
     (tab) => tab.conversationId !== null && tab.conversationId === aiBrowserConversationId);
   useEffect(() => {
-    if (aiBrowserHasTabs) setAiBrowserCollapsed(false);
-  }, [aiBrowserHasTabs]);
+    if (aiBrowserHasTabs && !filePane?.target) setAiBrowserCollapsed(false);
+  }, [aiBrowserHasTabs, aiBrowserConversationId]);
   // 员工拖出来的宽度。存一份，下次打开还是这么宽
   const [aiBrowserWidth, setAiBrowserWidth] = useState(readAiBrowserWidth);
   const applyAiBrowserWidth = useCallback((width: number, persist: boolean) => {
@@ -1150,6 +1180,14 @@ export function App() {
     && aiBrowserConversation !== null
     && aiBrowserState.tabs.some((tab) => tab.conversationId === aiBrowserConversation);
   const aiBrowserOpen = aiBrowserWanted && aiBrowserFit.fits;
+  const filePreviewOpen = page === "ai" && !aiBrowserOpen && filePane?.tab === "file" && Boolean(selectedSecondaryTarget);
+  const secondaryOpen = aiBrowserOpen || directoryOpen || filePreviewOpen;
+  const secondaryWidth = aiBrowserOpen ? aiBrowserFit.width
+    : filePreviewOpen || directoryOpen ? Math.min(aiBrowserWidth, Math.max(240, viewportWidth - aiActivityBarWidth - 300)) : 0;
+  const closeSecondary = () => {
+    setAiBrowserCollapsed(true);
+    updateFilePane(pane => ({ ...pane, directory: false, tab: "browser" }));
+  };
   /*
    * 窗口不够宽就把窗口拉宽，而不是让浏览器一路退让。返回宿主实际给到的内容宽度：屏幕本来
    * 就不够宽，或窗口已最大化、全屏而拉不动时，它小于要的数，那时仍旧由让宽逻辑收场。
@@ -1214,7 +1252,7 @@ export function App() {
      * 活动栏 48，合计 772；低于这个宽度对话会被切掉一截。此前给浏览器列留了 320 的保底，
      * 结果窄窗口下正是那条保底把对话挤破了：宁可浏览器窄一点，也不能让对话被切。
      */
-    "--ai-browser-width": aiBrowserOpen ? `${aiBrowserFit.width}px` : "0px",
+    "--ai-browser-width": `${secondaryWidth}px`,
   } as CSSProperties}>
     {/* macOS 用系统标题栏叠加窗口内容，标题文字隐藏，红绿灯留给系统绘制，这条自绘窄条
         只接管红绿灯右侧的空间：主导航收起按钮，剩下的整片都是窗口拖动区。Windows 关闭了
@@ -1371,7 +1409,12 @@ export function App() {
       <RetainedPage active={page === "skills"}><SkillsPage reuseIntent={workReuse?.kind === "skill" ? workReuse.intent : null} onReuseConsumed={() => setWorkReuse(null)} key={localProfile.profileId} openSkillId={openSkillId} onMessage={pageMessages.skills} onOpenConversation={openSkillConversation}/></RetainedPage>
       <RetainedPage active={page === "workspace"}><WorkspacePage hostPlatform={hostPlatform} serviceScope={recentScope} loadError={loadError} onRetryLoad={() => void loadWorkspaces()} detailIntent={fileDetailIntent} diffIntent={fileDiffIntent} workspaces={workspaces} selectedWorkspace={selectedWorkspace} files={files} selectedFile={selectedFile} onFile={selectFile} revision={workspaceRevision} conflicts={conflicts} createWorkspace={async () => { await createWorkspace(); }} connectingWorkspace={connectingWorkspace} loadState={loadState} onMessage={pageMessages.workspace} onOpenAi={() => { if (selectedFile) openFileAi(selectedFile); }} onConfirmationChanged={() => selectedWorkspace ? loadFiles(selectedWorkspace.workspaceId) : undefined} deliverableBinding={selectedFile ? fileDeliverableLookup.get(selectedFile.localFileId) ?? null : null}/></RetainedPage>
       <RetainedPage active={page === "progress"}><ProjectProgressPage operatorName={profile.displayName} onOpenRun={(runId) => void openRunConversation(runId)} hostPlatform={hostPlatform} workspace={selectedWorkspace} files={files} eventSequence={eventSignals.nextSequence} initialProjectId={projectDetail?.projectId ?? null} initialPhaseId={projectDetail?.selectedPhaseId ?? null} onMessage={pageMessages.progress} onOpenAi={(request) => openAi(request)} onOpenConversation={(conversationId) => { setPreferredAiConversationId(conversationId); navigateTo("ai"); }} onOpenFile={openWorkspaceFile} onExitProject={() => exitProject()} onPhaseSelected={(phaseId, phaseName) => setProjectDetail((current) => current && (current.selectedPhaseId !== phaseId || current.selectedPhaseName !== phaseName) ? { ...current, selectedPhaseId: phaseId, selectedPhaseName: phaseName } : current)}/></RetainedPage>
-      <RetainedPage active={page === "ai"}><AiWorkbenchPage onReuseWork={(kind, intent) => { setWorkReuse({ kind, intent }); if (kind === "skill") setOpenSkillId(null); navigateTo(kind === "skill" ? "skills" : "automations"); }} key={localProfile.profileId} onOpenSkill={(id) => { setOpenSkillId(id); navigateTo("skills"); }} aiBrowser={{ open: aiBrowserOpen, state: aiBrowserState, conversationId: aiBrowserConversationId, onToggle: () => {
+      <RetainedPage active={page === "ai"}><AiWorkbenchPage projectFiles={{
+        open: directoryOpen || filePreviewOpen, onScope: setFileScope, onToggle: () => {
+          if (directoryOpen || filePreviewOpen) closeSecondary();
+          else updateFilePane(pane => ({ ...pane, directory: true, tab: "file" }));
+        }, onOpen: openSecondaryFile,
+      }} onReuseWork={(kind, intent) => { setWorkReuse({ kind, intent }); if (kind === "skill") setOpenSkillId(null); navigateTo(kind === "skill" ? "skills" : "automations"); }} key={localProfile.profileId} onOpenSkill={(id) => { setOpenSkillId(id); navigateTo("skills"); }} aiBrowser={{ open: aiBrowserOpen, state: aiBrowserState, conversationId: aiBrowserConversationId, onToggle: () => {
             const intent = aiBrowserToggleIntent({
               open: aiBrowserOpen, conversationId: aiBrowserConversationId,
               hasTabs: aiBrowserHasTabs, fits: aiBrowserFit.fits });
@@ -1418,7 +1461,33 @@ export function App() {
       面板始终挂载，收起只是隐藏。卸载会连同标签的内容元素一起移除——AI 正在浏览的页面
       会被就此杀掉，员工收一下面板就等于打断了它。
     */}
-    <AiBrowserPanel conversationId={aiBrowserConversation} onClose={() => setAiBrowserCollapsed(true)} onWidthChange={applyAiBrowserWidth} open={aiBrowserOpen} state={aiBrowserState} width={aiBrowserWidth}/>
+    <ImageContextMenu onMessage={setMessage}/>
+    <ConversationSecondaryScreen open={secondaryOpen} showToolbar={page === "ai"}
+      paneSize={{ width: secondaryWidth, min: 240, max: Math.max(240, viewportWidth - aiActivityBarWidth - 300),
+        defaultWidth: 440, onChange: applyAiBrowserWidth, onCollapse: closeSecondary }}
+      browser={<AiBrowserPanel embedded={page === "ai"} conversationId={aiBrowserConversation} onClose={() => setAiBrowserCollapsed(true)}
+        onWidthChange={applyAiBrowserWidth} open={aiBrowserOpen} state={aiBrowserState} width={aiBrowserWidth}/>}
+      browserAvailable={page === "ai" && aiBrowserHasTabs} browserActive={aiBrowserOpen}
+      fileName={selectedSecondaryTarget?.relativePath.split("/").at(-1) ?? null}
+      fileActive={filePreviewOpen} directoryOpen={directoryOpen} canOpenDirectory={Boolean(fileScope)}
+      onSelectBrowser={() => setAiBrowserCollapsed(false)}
+      onSelectFile={() => { setAiBrowserCollapsed(true); updateFilePane(pane => ({ ...pane, tab: "file" })); }}
+      onToggleDirectory={() => updateFilePane(pane => ({ ...pane, directory: !pane.directory }))}
+      onClose={closeSecondary}
+      directory={directoryOpen ? fileWorkspace && fileScope
+        ? <ConversationFileDirectory key={fileScopeKey} workspace={fileWorkspace} workspaces={fileWorkspaces}
+            file={previewWorkspace?.workspaceId === fileWorkspace.workspaceId ? secondaryFile.file : null}
+            pendingPath={secondaryFile.pending ? selectedSecondaryTarget?.relativePath ?? null : null}
+            hostPlatform={hostPlatform}
+            onChooseWorkspace={workspaceId => updateFilePane(pane => ({ ...pane, workspaceId }))}
+            onOpen={target => openSecondaryFile(fileScope, target)} onMessage={pageMessages.ai}/>
+        : <p className="conversation-secondary-notice" role="status">当前对话没有可访问的本地工作区。</p> : null}
+      content={selectedSecondaryTarget ? secondaryFile.error
+        ? <div className="conversation-secondary-notice" role="alert">{describeServerError(secondaryFile.error)} <button onClick={secondaryFile.retry} type="button">重试</button></div>
+        : secondaryFile.file && previewWorkspace ? <ConversationFilePreview
+            key={JSON.stringify([fileScopeKey, previewWorkspace.workspaceId, secondaryFile.file.localFileId])}
+            workspace={previewWorkspace} file={secondaryFile.file} hostPlatform={hostPlatform} serviceScope={fileScopeKey ?? ""}/>
+          : <p className="conversation-secondary-notice" role="status">正在读取文件…</p> : null}/>
   </main>;
 }
 

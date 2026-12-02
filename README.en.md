@@ -6,7 +6,7 @@
 
 Cilai is a third-party desktop client built on the official Codex CLI. The personal assistant coordinates work while dedicated conversations execute it, bringing projects, files, tools, and personal records together in a local-first workspace.
 
-[简体中文](README.md) · [Download v0.1.3](https://github.com/mymyme/cilai/releases/tag/v0.1.3) · [Build guide](docs/BUILDING.md) · [Compatibility](docs/COMPATIBILITY.md) · [Website](https://www.cilai.com.cn) · [Apache-2.0](LICENSE)
+[简体中文](README.md) · [Download v0.1.4](https://github.com/mymyme/cilai/releases/tag/v0.1.4) · [Build guide](docs/BUILDING.md) · [Compatibility](docs/COMPATIBILITY.md) · [Website](https://www.cilai.com.cn) · [Apache-2.0](LICENSE)
 
 ## Personal assistant
 
@@ -24,11 +24,13 @@ The assistant uses your selected model connection. Dedicated work conversations 
 
 ## Download the developer preview
 
-**[v0.1.3 · macOS Apple Silicon](https://github.com/mymyme/cilai/releases/tag/v0.1.3)** requires macOS 13.5 or later on arm64. Download `cilai-personal-workbench-0.1.3-macos-arm64.zip`, extract it, and open the app. The release also includes `SHA256SUMS` for verification. macOS 13.5 is the minimum deployment target; acceptance on an actual 13.5 system remains pending.
+**New in v0.1.4.** Create and edit local Office files in project conversations, including appending rows to Excel. This release also improves the conversation side pane, image and long-history recovery, assistant task replies, and project deletion. See the [release notes](docs/releases/v0.1.4.md).
+
+**[v0.1.4 · macOS Apple Silicon](https://github.com/mymyme/cilai/releases/tag/v0.1.4)** requires macOS 13.5 or later on arm64. Download `cilai-personal-workbench-0.1.4-macos-arm64.zip`, extract it, and open the app. The release also includes `SHA256SUMS` for verification. macOS 13.5 is the minimum deployment target; acceptance on an actual 13.5 system remains pending.
 
 The package includes the pinned official Codex CLI / App Server **0.163.0** runtime. A separate Codex installation or an existing `~/.codex` profile is not required. Configure your own model authorization inside the workbench.
 
-This is a **developer preview** with ad-hoc signing, without a Developer ID signature or Apple notarization. macOS may block the first launch. Automatic updates are disabled. Windows and Intel Mac packages are not provided in this release. See the [release notes](docs/releases/v0.1.3.md) for contents and limitations.
+This is a **developer preview** with ad-hoc signing, without a Developer ID signature or Apple notarization. macOS may block the first launch. Automatic updates are disabled. Windows and Intel Mac packages are not provided in this release. See the [release notes](docs/releases/v0.1.4.md) for contents and limitations.
 
 ## Screenshots
 
@@ -98,7 +100,7 @@ Use `npm run launch` to build and open the personal testing package. Quit a runn
 
 ## Current status
 
-The project is a **developer preview**, with a v0.1.3 download for macOS arm64. First-release acceptance work is still in progress. A Developer ID-signed or Apple-notarized distribution is not available.
+The project is a **developer preview**, with a v0.1.4 download for macOS arm64. First-release acceptance work is still in progress. A Developer ID-signed or Apple-notarized distribution is not available.
 
 | Area | Current evidence |
 | --- | --- |

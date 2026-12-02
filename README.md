@@ -6,7 +6,7 @@
 
 词来是基于官方 Codex CLI 的第三方桌面端，也是一个本地优先的 AI 工作台。个人助理负责协调，执行对话推进具体工作；项目、文件、工具和个人事项围绕同一目标组织。
 
-[English](README.en.md) · [下载 v0.1.3](https://github.com/mymyme/cilai/releases/tag/v0.1.3) · [构建指南](docs/BUILDING.md) · [兼容状态](docs/COMPATIBILITY.md) · [官网](https://www.cilai.com.cn) · [Apache-2.0](LICENSE)
+[English](README.en.md) · [下载 v0.1.4](https://github.com/mymyme/cilai/releases/tag/v0.1.4) · [构建指南](docs/BUILDING.md) · [兼容状态](docs/COMPATIBILITY.md) · [官网](https://www.cilai.com.cn) · [Apache-2.0](LICENSE)
 
 ## 个人助理
 
@@ -24,11 +24,13 @@
 
 ## 下载开发预览版
 
-**[v0.1.3 · macOS Apple Silicon](https://github.com/mymyme/cilai/releases/tag/v0.1.3)**，适用于 macOS 13.5 及以上、arm64 芯片。下载 `cilai-personal-workbench-0.1.3-macos-arm64.zip`，解压后打开应用；同页提供 `SHA256SUMS` 供核对。 macOS 13.5 是最低部署目标，尚未在 13.5 实机验收。
+**v0.1.4 更新**　项目对话可以新建和编辑本地 Office 文件，支持 Excel 原表追加。对话副屏、多图与长对话恢复、助理补答和项目删除也有改进。详见[本版更新](docs/releases/v0.1.4.md)。
+
+**[v0.1.4 · macOS Apple Silicon](https://github.com/mymyme/cilai/releases/tag/v0.1.4)**，适用于 macOS 13.5 及以上、arm64 芯片。下载 `cilai-personal-workbench-0.1.4-macos-arm64.zip`，解压后打开应用；同页提供 `SHA256SUMS` 供核对。 macOS 13.5 是最低部署目标，尚未在 13.5 实机验收。
 
 包内已包含锁定的官方 Codex CLI / App Server **0.163.0** 运行时，无需另装 Codex 或复用现有 `~/.codex`。模型调用仍需在工作台中配置自己的授权。
 
-这是 **开发预览包**：使用 ad-hoc 签名，尚无 Developer ID 签名或 Apple 公证，macOS 可能阻止首次打开；自动更新禁用。当前不提供 Windows 或 macOS Intel 安装包。版本内容与限制见[发布说明](docs/releases/v0.1.3.md)。
+这是 **开发预览包**：使用 ad-hoc 签名，尚无 Developer ID 签名或 Apple 公证，macOS 可能阻止首次打开；自动更新禁用。当前不提供 Windows 或 macOS Intel 安装包。版本内容与限制见[发布说明](docs/releases/v0.1.4.md)。
 
 ## 界面预览
 
@@ -98,7 +100,7 @@ cilai-personal/
 
 ## 当前状态
 
-项目处于 **开发预览**，已提供 v0.1.3 macOS arm64 下载包。首版仍在验收，尚无 Developer ID 签名或 Apple 公证发行。
+项目处于 **开发预览**，已提供 v0.1.4 macOS arm64 下载包。首版仍在验收，尚无 Developer ID 签名或 Apple 公证发行。
 
 | 范围 | 当前记录 |
 | --- | --- |

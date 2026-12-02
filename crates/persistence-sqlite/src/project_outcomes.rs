@@ -481,6 +481,8 @@ impl ProjectOutcomeRepository for SqliteRepositoryTransaction<'_> {
             "DELETE FROM my_work_items WHERE project_id=?1",
             "DELETE FROM attention_case_transitions WHERE attention_case_id IN (SELECT attention_case_id FROM attention_cases WHERE project_id=?1)",
             "DELETE FROM attention_cases WHERE project_id=?1",
+            "DELETE FROM conversation_task_bindings WHERE project_id=?1",
+            "DELETE FROM conversation_work_classifications WHERE project_id=?1",
             "DELETE FROM business_task_moves WHERE business_task_id IN (SELECT business_task_id FROM business_tasks WHERE project_id=?1)",
             "DELETE FROM business_task_transitions WHERE business_task_id IN (SELECT business_task_id FROM business_tasks WHERE project_id=?1)",
             "DELETE FROM business_tasks WHERE project_id=?1",

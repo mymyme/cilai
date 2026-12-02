@@ -4,7 +4,8 @@ const { app, BrowserWindow, WebContentsView, ipcMain, clipboard, dialog, protoco
 const { autoUpdater } = require("electron-updater");
 const path = require("node:path");
 const PERSONAL_SMOKE = process.argv.includes("--personal-smoke-check");
-const HEADLESS = PERSONAL_SMOKE || process.argv.includes("--headless-check");
+const OFFICE_CHECK = process.argv.includes("--headless-office-check");
+const HEADLESS = PERSONAL_SMOKE || OFFICE_CHECK || process.argv.includes("--headless-check");
 const { createHeadlessIsolation } = require('./headless-isolation');
 const headlessIsolation = createHeadlessIsolation({ headless: HEADLESS });
 app.setName(require("../package.json").productName);
@@ -310,6 +311,9 @@ app.whenReady().then(async () => {
   // 由它在启动 Harness 时写进配置。服务起不来不阻断整体启动——不依赖浏览器的能力照常可用。
   let browserMcpEnv = {};
   try {
+    browserMcp.setScreenshotDirectory(path.join(
+      app.getPath("userData"), "browser-snapshots", dataEnvironmentEnv.CILAI_DATA_ENVIRONMENT ?? "default",
+    ));
     const { endpoint, token } = await browserMcp.start();
     browserMcpEnv = { CILAI_BROWSER_MCP_URL: endpoint, CILAI_BROWSER_MCP_TOKEN: token };
   } catch (error) {
@@ -397,6 +401,23 @@ app.whenReady().then(async () => {
       app.quit();
     } catch (error) {
       console.error('[personal-check] failed:', error.message);
+      await backgroundLifecycle.exit(1);
+    }
+    return;
+  }
+
+  if (OFFICE_CHECK) {
+    try {
+      if (main.webContents.isLoadingMainFrame()) {
+        await new Promise(resolve => main.webContents.once("did-finish-load", resolve));
+      }
+      const result = await require("./headless-office-check").checkLocalOffice(
+        main.webContents, service, headlessIsolation.root, process.resourcesPath,
+      );
+      console.log("[office-check]", JSON.stringify(result));
+      await backgroundLifecycle.exit(0);
+    } catch (error) {
+      console.error("[office-check]", error);
       await backgroundLifecycle.exit(1);
     }
     return;
@@ -703,6 +724,22 @@ app.whenReady().then(async () => {
       checkFailures.push("二进制通道");
     }
     console.log("二进制通道:", pdfResult);
+    try {
+      await require("./headless-browser-pdf-check").verifyBrowserPdf();
+      check("网页 PDF 翻页和后台浏览隔离", true);
+    } catch (error) {
+      console.error("[check] 网页 PDF 翻页或后台浏览未通过:", error.message);
+      check("网页 PDF 翻页和后台浏览隔离", false);
+    }
+
+    try {
+      const pane = await require("./headless-conversation-pane-check").checkConversationPane(main.webContents, service, headlessIsolation.root);
+      console.log("对话副屏与项目删除:", JSON.stringify(pane));
+      check("对话副屏与项目删除", Object.values(pane).every(Boolean));
+    } catch (error) {
+      console.error("[check] 对话副屏与项目删除未通过:", error.message);
+      check("对话副屏与项目删除", false);
+    }
 
     // 界面截图：自检跑在无窗口模式下，画面仍可由渲染进程直接取出，
     // 用于人工复核"界面到底长什么样"，而不是只看几个布尔值。

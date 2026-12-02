@@ -64,3 +64,15 @@ test('企业源码、源码改换和链接根均不获得个人构建登记', t 
   assert.throws(() => registerPersonalBuild(f.sourceRoot, { home: f.home }), /符号链接/);
   assert.deepEqual(fs.readdirSync(path.join(f.directory, 'outside')), []);
 });
+
+test('个人专用卷未挂载或与公共目录相同时停止暂存', t => {
+  const { home } = fixture(t);
+  const config = path.join(home, '.config/cilai');
+  fs.mkdirSync(config, { recursive: true });
+  const missing = '/Volumes/cilai-missing-volume/personal';
+  fs.writeFileSync(path.join(config, 'personal-build-storage-root'), missing);
+  const resolve = () => personalBuildRoot({ platform: 'darwin', home });
+  assert.throws(resolve);
+  fs.writeFileSync(path.join(config, 'build-storage-root'), missing);
+  assert.throws(resolve, /与公共目录重复/);
+});

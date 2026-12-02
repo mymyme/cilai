@@ -15,6 +15,7 @@ mod mcp_connections;
 mod model_connections;
 mod model_usage;
 pub mod my_work;
+mod office_files;
 mod personal_automation;
 pub mod personal_data;
 mod personal_memory;
@@ -1887,6 +1888,24 @@ impl ConnectionRouter {
                     "Workspace target validation failed",
                     AppServerServices::workspace_target_validate,
                 ),
+            "office/pluginState" => self.route_typed_service_call::<office_files::PluginStateParams, _>(
+                id, params, "Office plugin state unavailable", |services, _, _| services.office_plugin_state(),
+            ),
+            "office/setPluginState" => self.route_typed_service_call::<office_files::SetPluginState, _>(
+                id, params, "Office plugin state change failed", AppServerServices::set_office_plugin_state,
+            ),
+            "office/read" => self.route_typed_service_call::<office_files::Read, _>(
+                id, params, "Office read failed", AppServerServices::office_read,
+            ),
+            "office/commit" => self.route_typed_service_call::<office_files::Submit, _>(
+                id, params, "Office save failed", AppServerServices::office_commit,
+            ),
+            "office/recover" => self.route_typed_service_call::<office_files::Recover, _>(
+                id, params, "Office save recovery failed", AppServerServices::office_recover,
+            ),
+            "office/status" => self.route_typed_service_call::<office_files::Status, _>(
+                id, params, "Office receipt unavailable", AppServerServices::office_status,
+            ),
             "workspace/scan" => self.route_typed_service_call::<WorkspaceScanParams, _>(
                 id,
                 params,

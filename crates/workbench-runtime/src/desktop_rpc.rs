@@ -32,6 +32,8 @@ pub fn desktop_method_allowed(method: &str) -> bool {
             | "workspace/list"
             | "workspace/create"
             | "file/hydrate"
+            | "office/pluginState"
+            | "office/setPluginState"
             | "preview/readBinary"
             | "preview/readBinaryChunk"
             | "preview/releaseBinary"

@@ -1,12 +1,12 @@
 # 兼容状态 / Compatibility
 
-Updated: **2026-11-17**. The **v0.1.3 personal-assistant developer preview** includes assistant coordination, local personal records, explicit continuation, scoped tools, app-conversation reset, and the updated startup/preview flows. Source, local fixtures, package checks, real providers, and platform acceptance remain separate evidence layers.
+Updated: **2026-12-02**. The **v0.1.4 developer preview** adds local Office operations and improves conversation recovery, assistant replies, the side pane, and project deletion. Package checks, local model fixtures, and live platforms are recorded separately.
 
 ## Platforms
 
 | Platform | Current evidence | Remaining work |
 | --- | --- | --- |
-| macOS 13.5+ arm64 | v0.1.3 preview ZIP; Electron 44.10.2; isolated startup, eight navigation entries, stable assistant composer and manual-record screenshots checked | Broader first-release business acceptance, native notification delivery/click, actual macOS 13.5 hardware, clean-machine build, formal signing |
+| macOS 13.5+ arm64 | v0.1.4 preview ZIP; Electron 44.10.2; isolated startup, eight navigation entries, project deletion, conversation side pane, and local Office acceptance | Native notifications, actual macOS 13.5 hardware, Windows and Intel builds, Microsoft Office and WPS reopen checks, live model providers, formal signing |
 | macOS x64 | Source and official runtime target present | Native package and business validation |
 | Windows 10 22H2 x64 and later client x64, including Windows 11 | Shared source and selected platform contracts exist | Native build, launch, security and complete business validation |
 | Linux | No desktop packaging target registered | Outside the current desktop platform scope |
@@ -16,6 +16,8 @@ macOS 13.5 is the package's minimum deployment target. Acceptance on an actual m
 Windows and macOS results are recorded independently. A passing macOS build or static Windows contract is not Windows native acceptance.
 
 ## Runtime and model connections
+
+Local project conversations support the Office Documents system plugin for DOCX, XLSX, and PPTX. Existing read-only previews remain available through Files and the conversation pane. The same Windows and macOS file contracts apply to the plugin. Native builds and Microsoft Office or WPS reopen checks are recorded by platform.
 
 The runtime is the official **Codex App Server 0.163.0** distribution. The retained **0.153.4** source snapshot is historical and is not the executable used by the application.
 
@@ -55,7 +57,7 @@ On **2026-10-25**, the installed source and personal-stage Electron distribution
 
 ## Source submission and releases
 
-The [v0.1.3 developer preview](https://github.com/mymyme/cilai/releases/tag/v0.1.3) provides a ZIP for **macOS 13.5 or later on Apple Silicon (arm64)**, with a `SHA256SUMS` file. No Windows or macOS Intel package is included. See the [bilingual release notes](releases/v0.1.3.md). The previous v0.1.2, v0.1.1 and v0.1.0 archives remain available.
+The [v0.1.4 developer preview](https://github.com/mymyme/cilai/releases/tag/v0.1.4) provides a ZIP for **macOS 13.5 or later on Apple Silicon (arm64)**, with a `SHA256SUMS` file. No Windows or macOS Intel package is included. See the [bilingual release notes](releases/v0.1.4.md). The previous v0.1.3, v0.1.2, v0.1.1 and v0.1.0 archives remain available.
 
 For v0.1.1 on **2026-10-26**, the standard personal build produced the macOS arm64 application with Electron 44.9.1, bundled notices, and an isolated no-model startup check. The release preparation passed 1338 frontend tests, 522 Node/shell/build checks with 12 conditional skips, type checking, workspace/all-target Clippy and formatting, protocol consistency, and the system-proxy route-isolation test. Both npm dependency trees reported zero audit findings. These are local source/package checks; the provider evidence above remains historical and was not repeated for this release.
 

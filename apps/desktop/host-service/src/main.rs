@@ -1201,15 +1201,7 @@ fn handle_inner(command: &str, args: &serde_json::Value) -> Result<serde_json::V
                 return ai_manager()
                     .supplement_personal_assistant_work(&session, &run_id, &message_id, &content)
                     .or_else(|error| {
-                        if matches!(
-                            error.as_str(),
-                            "personal_assistant_work_input_invalid"
-                                | "personal_assistant_work_input_stale"
-                                | "personal_assistant_target_busy"
-                                | "personal_assistant_target_requires_direct_access"
-                                | "personal_assistant_target_unavailable"
-                                | "ai_profile_changed"
-                        ) {
+                        if error != "message_delivery_uncertain" && error != "message_submission_in_progress" {
                             Ok(serde_json::json!({"status":"rejected","reason":error}))
                         } else {
                             Err(error)

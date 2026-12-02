@@ -1,5 +1,48 @@
 use std::path::{Component, Path, PathBuf};
 
+fn configured_root(home: &Path) -> Result<PathBuf, &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let read = |name: &str| match std::fs::read_to_string(home.join(".config/cilai").join(name))
+        {
+            Ok(value) => Ok(Some(value.trim().to_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err("personal_volume_config_invalid"),
+        };
+        let personal = read("personal-build-storage-root")?;
+        let shared = read("build-storage-root")?;
+        if personal.is_some() && personal == shared {
+            return Err("personal_volume_config_conflict");
+        }
+        let subdir = if personal.is_some() {
+            "desktop"
+        } else {
+            "personal-desktop"
+        };
+        if let Some(value) = personal.or(shared) {
+            let root = Path::new(value.trim());
+            let mount = root.parent().ok_or("personal_volume_invalid")?;
+            if mount.parent() != Some(Path::new("/Volumes"))
+                || !root.is_dir()
+                || root.canonicalize().ok().as_deref() != Some(root)
+                || mount
+                    .metadata()
+                    .map_err(|_| "personal_volume_missing")?
+                    .dev()
+                    == Path::new("/Volumes")
+                        .metadata()
+                        .map_err(|_| "personal_volume_missing")?
+                        .dev()
+            {
+                return Err("personal_volume_invalid");
+            }
+            return Ok(root.join(subdir));
+        }
+    }
+    Ok(home.join(".cilai-personal-builds/desktop"))
+}
+
 pub(crate) fn personal_build_root_for(
     manifest: &Path,
     home: &Path,
@@ -14,7 +57,7 @@ pub(crate) fn personal_build_root_for(
     if !clean(manifest) || !clean(home) {
         return Err("personal_test_layout_invalid");
     }
-    let expected = home.join(".cilai-personal-builds/desktop");
+    let expected = configured_root(home)?;
     if home.components().any(|part| {
         let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
         matches!(
@@ -68,7 +111,7 @@ pub(crate) fn personal_build_root_for(
 
 pub(crate) fn personal_build_root() -> PathBuf {
     let home = std::env::home_dir().expect("测试需要明确的用户主目录");
-    let root = home.join(".cilai-personal-builds/desktop");
+    let root = configured_root(&home).expect("个人测试构建卷未挂载");
     let file = root.join(".cilai-personal-build-registration.json");
     for path in file.ancestors() {
         match std::fs::symlink_metadata(path) {
@@ -128,13 +171,11 @@ mod personal_build_location_tests {
             personal_build_root_for(&source.join("crates/platform-adapter"), &home, &altered)
                 .is_err()
         );
-        assert!(
-            personal_build_root_for(
-                &source.join("crates/platform-adapter"),
-                &home.join("OneDrive"),
-                &registration
-            )
-            .is_err()
-        );
+        assert!(personal_build_root_for(
+            &source.join("crates/platform-adapter"),
+            &home.join("OneDrive"),
+            &registration
+        )
+        .is_err());
     }
 }

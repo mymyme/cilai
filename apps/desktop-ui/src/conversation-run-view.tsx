@@ -1,8 +1,9 @@
+import { ConversationFileArtifacts } from "./conversation-file-artifacts";
 import { useEffect, useState } from "react";
 import { conversationRunLabel } from "@cilai/app-ui/conversation";
 import { conversationFileArtifacts, type ConversationArtifact } from "./ai-artifacts";
 import { aiErrorMessage, loadAiRunEventDetail, type AiAgentRun, type AiRunEvent, type AiRunEventDetail, type AiWindowsSandboxStatus } from "./ai-runtime";
-import { ArtifactVisual, ImageArtifactLightbox, imageArtifactMimeType } from "./artifact-preview";
+import { ImageArtifactLightbox, imageArtifactMimeType } from "./artifact-preview";
 import { writeClipboard } from "./clipboard";
 import { fileNameFromPath, isBackgroundToolDiscoveryEvent, runDurationLabel } from "./conversation-display";
 import { ChevronIcon, CloseIcon, CommandActivityIcon, ContextActivityIcon, CopyIcon, ExpandIcon, FileChangeActivityIcon, ImageMaterialIcon, PlanActivityIcon, ReasoningActivityIcon, ToolActivityIcon } from "./conversation-icons";
@@ -203,10 +204,8 @@ export function RunArtifacts({ onOpen, onContext, run }: { onOpen: (artifact: Co
   const documents = artifacts.filter(({ artifact }) => artifact.artifactType !== "image").map(({ artifact }) => artifact);
   return <>
     {images.length ? <ImageArtifactGallery artifacts={images} onContext={onContext} runId={run.runId}/> : null}
-    {documents.length ? <section aria-label="本次运行文件" className="ai-run-artifacts">
-      <header><FileChangeActivityIcon/><strong>已生成 {documents.length} 个文件</strong></header>
-      <div>{documents.map((artifact) => <button aria-label={`打开文件 ${fileNameFromPath(artifact.path!)}`} key={artifact.artifactId} onClick={() => onOpen(artifact)} onContextMenu={(event) => onContext(event, run.runId, artifact)} title={artifact.path!} type="button"><ArtifactVisual artifact={artifact} runId={run.runId}/><span><strong>{fileNameFromPath(artifact.path!)}</strong><small>{artifact.path}</small></span><ChevronIcon direction="right"/></button>)}</div>
-    </section> : null}
+    {documents.length ? <ConversationFileArtifacts artifacts={documents} onOpen={onOpen}
+      onContext={(event, artifact) => onContext(event, run.runId, artifact)}/> : null}
   </>;
 }
 
@@ -239,14 +238,14 @@ function ImageArtifactGallery({ artifacts, runId, onContext }: { artifacts: Conv
     <header><ImageMaterialIcon/><strong>已生成 {artifacts.length} 张图片</strong><span>{fileNameFromPath(active.path!)}</span></header>
     <div className="ai-run-image-gallery-body">
       <button aria-label={`查看图片 ${fileNameFromPath(active.path!)}`} className="ai-run-image-main" disabled={!previewUrl} onClick={() => setLightboxOpen(true)} title="点击全屏查看" type="button">
-        {previewUrl ? <img alt={fileNameFromPath(active.path!)} src={previewUrl}/> : previewUnavailable ? <span className="ai-run-image-unavailable"><ImageMaterialIcon/>无法显示图片</span> : <span aria-label="正在加载图片" className="ai-run-image-loading"><ImageMaterialIcon/></span>}
+        {previewUrl ? <img alt={fileNameFromPath(active.path!)} data-copyable-image="" src={previewUrl}/> : previewUnavailable ? <span className="ai-run-image-unavailable"><ImageMaterialIcon/>无法显示图片</span> : <span aria-label="正在加载图片" className="ai-run-image-loading"><ImageMaterialIcon/></span>}
         {previewUrl ? <span className="ai-run-image-expand"><ExpandIcon/>全屏</span> : null}
       </button>
       {artifacts.length > 1 ? <div aria-label="图片列表" className="ai-run-image-thumbnails" role="list">
         {artifacts.map((artifact, index) => {
           const source = previews[artifact.artifactId];
           return <button aria-current={index === activeIndex ? "true" : undefined} aria-label={`选择图片 ${index + 1}：${fileNameFromPath(artifact.path!)}`} key={artifact.artifactId} onContextMenu={(event) => onContext(event, runId, artifact)} onClick={() => setActiveIndex(index)} role="listitem" title={fileNameFromPath(artifact.path!)} type="button">
-            {source ? <img alt="" src={source}/> : <ImageMaterialIcon/>}
+            {source ? <img alt="" data-copyable-image="" src={source}/> : <ImageMaterialIcon/>}
           </button>;
         })}
       </div> : null}

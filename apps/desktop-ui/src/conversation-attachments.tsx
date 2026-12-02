@@ -54,7 +54,7 @@ export function MediaThumbnail({ attachment, previewUrl }: { attachment: AiMessa
   return <>
     <button aria-label={`查看${attachment.mediaType === "image" ? "图片" : "视频"} ${attachment.fileName}`} className="ai-attachment-thumbnail" onClick={() => setOpen(true)} title="点击放大查看" type="button">
       {attachment.mediaType === "image"
-        ? <img alt={attachment.fileName} src={previewUrl}/>
+        ? <img alt={attachment.fileName} data-copyable-image="" src={previewUrl}/>
         : <video aria-label={attachment.fileName} muted playsInline preload="metadata" src={previewUrl}/>}
     </button>
     {open ? <MediaLightbox attachment={attachment} onClose={() => setOpen(false)} previewUrl={previewUrl}/> : null}
@@ -67,7 +67,7 @@ export function MediaLightbox({ attachment, onClose, previewUrl }: { attachment:
     <section>
       <button aria-label="关闭媒体预览" autoFocus onClick={onClose} type="button"><CloseIcon/></button>
       {attachment.mediaType === "image"
-        ? <img alt={attachment.fileName} src={previewUrl}/>
+        ? <img alt={attachment.fileName} data-copyable-image="" src={previewUrl}/>
         : <video aria-label={attachment.fileName} autoPlay controls playsInline src={previewUrl}/>}
     </section>
   </div>;

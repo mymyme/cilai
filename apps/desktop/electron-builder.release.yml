@@ -43,6 +43,7 @@ extraResources:
 mac:
   signIgnore:
     - /Contents/Resources/sidecar/codex-runtime(/|$)
+    - '/Contents/Resources/sidecar/office-runtime/engine/LibreOffice_[^/]+\.dmg$'
   # 应用元信息按实际需要收敛。打包工具的模板会带上摄像头、麦克风、蓝牙等权限声明，
   # 而这些能力在容器与浏览器里一律拒绝——声明了却不用，等于凭空多出几项权限，
   # 还会让应用出现在系统隐私设置的对应列表里。设为 null 即从产物中移除。

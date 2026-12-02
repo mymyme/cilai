@@ -1,12 +1,14 @@
-use super::{Conversation, ManagerState, SpawnModelHarnessInput, history_migration};
+use super::{
+    Conversation, ManagerState, MessageAttachment, SpawnModelHarnessInput, history_migration,
+};
 use crate::{context_import, persistent_threads, workbench_result};
-use serde_json::json;
-use std::collections::HashSet;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub(super) fn desired_version(conversation: &Conversation) -> i64 {
     if super::personal_assistant::is_conversation(conversation) {
-        4
+        5
     } else {
         workbench_result::TOOL_CONFIG_VERSION
     }
@@ -36,74 +38,207 @@ pub(super) fn prepare_with_journal(
     }
     let desired = desired_version(conversation);
     plan.tool_config_version = desired;
-    if native.is_none() {
+    let Some(native) = native else {
         return Ok(());
-    }
+    };
     let version = journal["binding"]["toolConfigVersion"]
         .as_i64()
         .ok_or("ai_thread_tool_config_invalid")?;
-    if version == desired {
-        return Ok(());
-    }
-    if !(0..desired).contains(&version) || native != plan.native_thread_id {
+    if !(0..=desired).contains(&version) {
         return Err("ai_thread_tool_config_invalid".into());
     }
-    let generation = journal["binding"]["generation"]
-        .as_i64()
-        .filter(|v| *v > 0)
-        .ok_or("thread_binding_invalid")?;
-    let revision = journal["binding"]["bindingRevision"]
-        .as_i64()
-        .filter(|v| *v > 0)
-        .ok_or("thread_binding_invalid")?;
+    if plan.cross_runtime_fork {
+        if version < desired {
+            plan.tool_config_upgrade = Some(upgrade_registration(
+                journal,
+                &plan.workbench_history,
+                &plan.history,
+            )?);
+        }
+        return Ok(());
+    }
+    let repairing_images = version == desired && !plan.workbench_history_fork;
+    if repairing_images
+        && (plan.fork_before_turn_id.is_some() || !projected_history_binding(journal, &native))
+    {
+        return Ok(());
+    }
     let source = prior_state(
         &state.persisted,
         &conversation.conversation_id,
         &input.run_id,
     )?;
-    if !plan.workbench_history_fork {
+    let current_images: HashSet<_> = input
+        .attachments
+        .iter()
+        .map(|attachment| attachment.path.as_path())
+        .collect();
+    let images =
+        historical_image_attachments(&source, &conversation.conversation_id, &current_images);
+    if version == desired && images.is_empty() {
+        return Ok(());
+    }
+    if repairing_images {
+        let imported =
+            super::service_for_runtime_scope(state, &journal["binding"]["runtimeScope"])?
+                .stored_imported_turns(&native)?;
+        if imported.is_none_or(|turns| !has_missing_images(&turns, &images)) {
+            return Ok(());
+        }
+    }
+    let generation = journal["binding"]["generation"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .ok_or("thread_binding_invalid")?;
+    let mut turns = if plan.workbench_history_fork {
+        plan.workbench_history.clone()
+    } else {
         let history = history_migration::plan(&source, &conversation.conversation_id, data_dir)?;
         let mut turns = history["turns"]
             .as_array()
             .ok_or("ai_context_import_invalid")?
             .clone();
         if let Some(before) = &plan.fork_before_turn_id {
-            let operations = journal["operations"]
-                .as_array()
-                .ok_or("thread_journal_invalid")?;
-            let runs = operations
-                .iter()
-                .filter(|op| {
-                    op["state"] == "acknowledged"
-                        && op["generation"] == generation
-                        && op["receipt"]["nativeThreadId"].as_str() == native.as_deref()
-                        && op["receipt"]["nativeTurnId"] == *before
-                        && matches!(op["request"]["kind"].as_str(), Some("send" | "steer"))
-                })
-                .filter_map(|op| op["request"]["runId"].as_str())
-                .collect::<HashSet<_>>();
-            if runs.len() != 1 {
-                return Err("thread_edit_prefix_unavailable".into());
-            }
-            let position = turns
-                .iter()
-                .position(|turn| turn["id"].as_str().is_some_and(|id| runs.contains(id)))
-                .ok_or("thread_edit_prefix_unavailable")?;
-            turns.truncate(position);
+            truncate_to_previous_turns(&mut turns, journal, generation, &native, before)?;
         }
-        let (_, items) = context_import::project(&turns)?;
-        plan.workbench_history = turns;
-        plan.history = items;
+        turns
+    };
+    for turn in &mut turns {
+        let messages = turn["messages"]
+            .as_array_mut()
+            .ok_or("ai_context_import_messages_invalid")?;
+        for message in messages {
+            if let Some(attachments) = message["id"].as_str().and_then(|id| images.get(id)) {
+                message["imageAttachments"] = json!(attachments);
+            } else if let Some(object) = message.as_object_mut() {
+                object.remove("imageAttachments");
+            }
+        }
     }
+    let (_, items) = context_import::project(&turns, Some(data_dir))
+        .map_err(|error| super::persistent_thread_error_message(&error).unwrap_or(error))?;
+    plan.workbench_history = turns;
+    plan.history = items;
     plan.workbench_history_fork = true;
-    plan.tool_config_upgrade = Some(persistent_threads::ToolConfigUpgrade {
+    plan.tool_config_upgrade = Some(upgrade_registration(
+        journal,
+        &plan.workbench_history,
+        &plan.history,
+    )?);
+    Ok(())
+}
+
+fn upgrade_registration(
+    journal: &Value,
+    transcript: &[Value],
+    context: &[Value],
+) -> Result<persistent_threads::ToolConfigUpgrade, String> {
+    let generation = journal["binding"]["generation"]
+        .as_i64()
+        .filter(|value| *value > 0)
+        .ok_or("thread_binding_invalid")?;
+    let revision = journal["binding"]["bindingRevision"]
+        .as_i64()
+        .filter(|value| *value > 0)
+        .ok_or("thread_binding_invalid")?;
+    Ok(persistent_threads::ToolConfigUpgrade {
         source_generation: generation,
         source_binding_revision: revision,
         history_digest: persistent_threads::digest(
-            &json!({"display":plan.workbench_history,"items":plan.history}),
+            &json!({"display": transcript, "items": context}),
         ),
-    });
+    })
+}
+
+fn truncate_to_previous_turns(
+    turns: &mut Vec<Value>,
+    journal: &Value,
+    generation: i64,
+    native: &str,
+    before: &str,
+) -> Result<(), String> {
+    let operations = journal["operations"]
+        .as_array()
+        .ok_or("thread_journal_invalid")?;
+    let runs = operations
+        .iter()
+        .filter(|op| {
+            op["state"] == "acknowledged"
+                && op["generation"] == generation
+                && op["receipt"]["nativeThreadId"] == native
+                && op["receipt"]["nativeTurnId"] == before
+                && matches!(op["request"]["kind"].as_str(), Some("send" | "steer"))
+        })
+        .filter_map(|op| op["request"]["runId"].as_str())
+        .collect::<HashSet<_>>();
+    if runs.len() != 1 {
+        return Err("thread_edit_prefix_unavailable".into());
+    }
+    let position = turns
+        .iter()
+        .position(|turn| turn["id"].as_str().is_some_and(|id| runs.contains(id)))
+        .ok_or("thread_edit_prefix_unavailable")?;
+    turns.truncate(position);
     Ok(())
+}
+
+fn projected_history_binding(journal: &Value, native: &str) -> bool {
+    journal["operations"].as_array().is_some_and(|operations| {
+        operations.iter().any(|operation| {
+            operation["state"] == "acknowledged"
+                && operation["request"]["kind"] == "fork"
+                && operation["receipt"]["nativeThreadId"] == native
+        })
+    })
+}
+
+fn historical_image_attachments<'a>(
+    state: &'a super::PersistedAiState,
+    conversation_id: &str,
+    current_images: &HashSet<&Path>,
+) -> HashMap<&'a str, Vec<&'a MessageAttachment>> {
+    let superseded: HashSet<_> = state
+        .runs
+        .iter()
+        .filter(|run| run.conversation_id == conversation_id && run.superseded)
+        .map(|run| run.run_id.as_str())
+        .collect();
+    state
+        .messages
+        .iter()
+        .filter(|message| {
+            message.conversation_id == conversation_id
+                && message.role == "user"
+                && !message
+                    .run_id
+                    .as_deref()
+                    .is_some_and(|id| superseded.contains(id))
+        })
+        .filter_map(|message| {
+            let images: Vec<_> = message
+                .attachments
+                .iter()
+                .filter(|attachment| {
+                    attachment.media_type == "image"
+                        && !current_images.contains(Path::new(&attachment.local_path))
+                })
+                .collect();
+            (!images.is_empty()).then_some((message.message_id.as_str(), images))
+        })
+        .collect()
+}
+
+fn has_missing_images(turns: &[Value], images: &HashMap<&str, Vec<&MessageAttachment>>) -> bool {
+    turns
+        .iter()
+        .filter_map(|turn| turn["messages"].as_array())
+        .flatten()
+        .any(|message| {
+            message.get("imageAttachments").is_none()
+                && message["id"]
+                    .as_str()
+                    .is_some_and(|id| images.contains_key(id))
+        })
 }
 
 fn prior_state(
@@ -190,7 +325,7 @@ mod tests {
         let source = prior_state(&state, "a", "new").unwrap();
         let history = history_migration::plan(&source, "a", Path::new("/synthetic")).unwrap();
         let (display, items) =
-            context_import::project(history["turns"].as_array().unwrap()).unwrap();
+            context_import::project(history["turns"].as_array().unwrap(), None).unwrap();
         assert_eq!(display[0]["items"][0]["id"], text.message_id);
         assert_eq!(display[0]["items"][1]["id"], reply.message_id);
         assert_eq!(display[0]["items"][1]["text"], reply.content);

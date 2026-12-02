@@ -51,6 +51,11 @@
 .personal-capabilities > header { display: flex; align-items: baseline; justify-content: flex-start; gap: 9px; margin-bottom: 16px; }
 .personal-capabilities h3 { margin: 0; color: var(--text-heading); font-size: var(--text-lg); font-weight: 680; letter-spacing: -.015em; }
 .personal-capabilities > header span { color: var(--text-tertiary); font-size: var(--text-xs); }
+.office-plugin { margin-bottom: 24px; }
+.office-plugin-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 14px; background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+.office-plugin-row div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.office-plugin-row span { color: var(--text-secondary); font-size: var(--text-xs); }
+.office-plugin-row button { flex: none; }
 .application-tile { position: relative; display: grid; min-width: 0; }
 .application-tile > .application-card { width: 100%; }
 .application-status[data-status="failed"] { color: var(--danger-text); }

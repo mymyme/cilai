@@ -4,9 +4,9 @@
 
 ## Download a preview
 
-The [v0.1.3 developer preview](https://github.com/mymyme/cilai/releases/tag/v0.1.3) provides `cilai-personal-workbench-0.1.3-macos-arm64.zip` for **macOS 13.5 or later on Apple Silicon**. It bundles the official Codex CLI / App Server **0.163.0** runtime; no separate Codex installation or reuse of an existing `~/.codex` directory is needed. Windows and macOS x64 packages are not included in this release. macOS 13.5 is the minimum deployment target, not evidence of acceptance on an actual 13.5 system; that validation remains pending.
+The [v0.1.4 developer preview](https://github.com/mymyme/cilai/releases/tag/v0.1.4) provides `cilai-personal-workbench-0.1.4-macos-arm64.zip` for **macOS 13.5 or later on Apple Silicon**. It bundles the official Codex CLI / App Server **0.163.0** runtime; no separate Codex installation or reuse of an existing `~/.codex` directory is needed. Windows and macOS x64 packages are not included in this release. macOS 13.5 is the minimum deployment target, not evidence of acceptance on an actual 13.5 system; that validation remains pending.
 
-This ZIP is ad-hoc signed, without a Developer ID signature or Apple notarization. macOS may block its first launch. Automatic updates remain disabled. See the [release notes](releases/v0.1.3.md) and [compatibility record](COMPATIBILITY.md) before use.
+This ZIP is ad-hoc signed, without a Developer ID signature or Apple notarization. macOS may block its first launch. Automatic updates remain disabled. See the [release notes](releases/v0.1.4.md) and [compatibility record](COMPATIBILITY.md) before use.
 
 To verify the download, save the ZIP and `SHA256SUMS` from the same release into one directory and run:
 
@@ -25,7 +25,7 @@ git clone https://github.com/mymyme/cilai.git cilai-personal/06代码索引/cila
 cd cilai-personal/06代码索引/cilai-workbench
 ```
 
-The commands work in a macOS terminal and Windows PowerShell. Git creates intermediate directories for the clone destination. All standard build staging, package dependencies, downloads, and outputs go to the local user-home directory `~/.cilai-personal-builds/desktop` (`%USERPROFILE%\.cilai-personal-builds\desktop` on Windows). A registration file binds this directory to the source checkout. Cloud-synchronized or symlinked build roots are rejected. Source-run data goes to `.personal-run/cn.cilai.personal.workbench`. These directories are local state and are not part of the repository.
+The commands work in a macOS terminal and Windows PowerShell. Git creates intermediate directories for the clone destination. All standard build staging, package dependencies, downloads, and outputs go to the local user-home directory `~/.cilai-personal-builds/desktop` (`%USERPROFILE%\.cilai-personal-builds\desktop` on Windows). A registration file binds the build directory to the source checkout. On macOS, `~/.config/cilai/personal-build-storage-root` can select a dedicated directory on a mounted local volume. Its `desktop` subdirectory holds the build. Cloud-synchronized or symlinked build roots are rejected. Source-run data goes to `.personal-run/cn.cilai.personal.workbench`. These directories are local state and are not part of the repository.
 
 ## Prerequisites
 
@@ -59,6 +59,8 @@ Normal staging uses the `desktop` profile. It includes only the historical Codex
 
 ## Output and launch
 
+The Office Documents plugin ships a pinned local worker and the original LibreOffice distribution. The build verifies the archive SHA-256. Dependency notices and source locations are indexed in `sidecar/office-runtime/third-party.json`.
+
 Output paths are relative to the dedicated parent directory:
 
 | Platform | Testing package |
@@ -69,7 +71,7 @@ Output paths are relative to the dedicated parent directory:
 
 `npm run launch` performs the same build and opens the personal package. Quit a running personal testing package normally before rebuilding. The build checks its own package path; do not kill applications by a shared process name.
 
-macOS local packages use ad-hoc signing. The current distribution is `local`, with an empty update source and no automatic upload. The v0.1.3 GitHub preview is a ZIP archive of this local package, distributed separately from the updater. Formal signing, portable, and online-update entry points remain unavailable until their own distribution requirements are completed. A local build or public preview ZIP is not a Developer ID-signed or notarized release.
+macOS local packages use ad-hoc signing. The current distribution is `local`, with an empty update source and no automatic upload. The v0.1.4 GitHub preview is a ZIP archive of this local package, distributed separately from the updater. Formal signing, portable, and online-update entry points remain unavailable until their own distribution requirements are completed. A local build or public preview ZIP is not a Developer ID-signed or notarized release.
 
 ## Checks
 

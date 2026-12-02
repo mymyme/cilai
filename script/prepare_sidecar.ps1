@@ -101,6 +101,8 @@ Copy-VerifiedExecutable -Source $AppServerSource -Destination $AppServerTarget -
 # 官方 Codex 发行包逐字保留；校验归档和程序哈希，保留第三方源码快照。
 & node (Join-Path $ProjectRoot "scripts/prepare-codex-runtime.mjs") $SidecarDir
 if ($LASTEXITCODE -ne 0) { throw "官方 Codex 发行包准备失败" }
+& node (Join-Path $ProjectRoot "scripts/prepare-office-runtime.mjs") (Join-Path $ProjectRoot "target") $BuildProfile
+if ($LASTEXITCODE -ne 0) { throw "Office 组件准备失败" }
 # codex-runtime 保留 bin、codex-path、codex-resources 及官方包清单。
 $CodexTarget = Join-Path $SidecarDir "codex-runtime/bin/codex-app-server.exe"
 Write-Output "Windows sidecar 准备完成：$AppServerTarget, $CodexTarget"

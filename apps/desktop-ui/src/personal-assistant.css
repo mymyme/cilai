@@ -135,3 +135,34 @@
     box-shadow: var(--shadow-lg);
   }
 }
+
+.pa-pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: min(100%, 760px);
+  margin: 0 auto 6px;
+}
+.pa-pending-actions button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.pa-supplement {
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+.pa-supplement-question p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pa-supplement textarea {
+  width: 100%;
+  min-height: 100px;
+  margin: 10px 0;
+  resize: vertical;
+}

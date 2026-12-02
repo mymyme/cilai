@@ -574,7 +574,7 @@ fn probe_request(
             input_modalities:vec!["text".into()],
         }],
         developer_instructions: "这是用户明确发起的连接验证，仅处理当前随机校验文本；不读取文件，不执行命令，不访问浏览器，不产生业务修改。".into(),
-        classification:None, report_result:None, application_result:task,
+        classification:None, report_result:None, office_tools:None, application_result:task,
         user_input:prompt,turn_context:String::new(),conversation_text:String::new(),
         attachments:Vec::new(),skills:Vec::new(),user_mcp:None,personal_tools:None,application_action:None,
         application_write:None,

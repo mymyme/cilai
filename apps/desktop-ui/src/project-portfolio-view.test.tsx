@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const rpc = vi.hoisted(() => vi.fn());
-vi.mock("./app-server-rpc", () => ({ rpc }));
+vi.mock("./app-server-rpc", () => ({ rpc, sha256: async () => "fingerprint" }));
 
 const { ProjectPortfolioPage } = await import("./project-portfolio");
 
@@ -95,8 +95,17 @@ describe("项目总览表格", () => {
     expect(onOpenProgress).toHaveBeenCalledWith("workspace-1", "project-1", "phase-1");
     fireEvent.click(within(row).getByRole("button", { name: "编辑项目 测试项目" }));
     expect(onEditProject).toHaveBeenCalledWith("project-1");
-    fireEvent.click(within(row).getByLabelText("更多项目操作 测试项目"));
     fireEvent.click(within(row).getByRole("button", { name: "删除项目 测试项目" }));
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "删除项目确认" })).toBeTruthy());
+    const dialog = await screen.findByRole("dialog", { name: "删除项目确认" });
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    rpc.mockRejectedValueOnce(new Error("project_outcome_operation_failed"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    await within(dialog).findByRole("alert");
+    expect(screen.getByRole("row", { name: /测试项目/ })).toBeTruthy();
+
+    rpc.mockResolvedValueOnce({ projectId: "project-1", releasedWorkspaceIds: ["workspace-1"] });
+    rpc.mockResolvedValueOnce({ items: [], workspaces });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(screen.queryByRole("row", { name: /测试项目/ })).toBeNull());
   });
 });

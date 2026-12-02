@@ -603,6 +603,23 @@ impl CodexThreadService {
             .ok_or_else(|| "ai_context_store_response_invalid".into())
     }
 
+    pub(crate) fn stored_imported_turns(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<Vec<Value>>, String> {
+        let mut stored = self.context_store("contextGet", thread_id, None)?;
+        if stored.is_null() {
+            return Ok(None);
+        }
+        if stored["status"] != "committed" {
+            return Err("ai_context_import_delivery_uncertain".into());
+        }
+        let Value::Array(turns) = stored["turns"].take() else {
+            return Err("ai_context_import_invalid".into());
+        };
+        Ok(Some(turns))
+    }
+
     /// 导入回执和显示结构属于工作台，不扩展上游协议。未知结果禁止重复注入。
     pub(crate) fn import_history(&self, params: &Value) -> Result<Value, String> {
         let _guard = self
@@ -615,7 +632,7 @@ impl CodexThreadService {
         let turns = params["turns"]
             .as_array()
             .ok_or("ai_context_import_turns_invalid")?;
-        let (_, items) = crate::context_import::project(turns)?;
+        let (_, items) = crate::context_import::project(turns, None)?;
         let name = params["name"]
             .as_str()
             .filter(|name| !name.trim().is_empty())
@@ -652,19 +669,12 @@ impl CodexThreadService {
         thread: &str,
         before: &str,
     ) -> Result<Option<ImportedFork>, String> {
-        let state = self.context_store("contextGet", thread, None)?;
-        if state.is_null() {
+        let Some(turns) = self.stored_imported_turns(thread)? else {
             return Ok(None);
-        }
-        if state["status"] != "committed" {
-            return Err("ai_context_import_delivery_uncertain".into());
-        }
-        let turns = state["turns"]
-            .as_array()
-            .ok_or("ai_context_import_invalid")?;
+        };
         if let Some(position) = turns.iter().position(|turn| turn["id"] == before) {
             let prefix = turns[..position].to_vec();
-            let (_, context) = crate::context_import::project(&prefix)?;
+            let (_, context) = crate::context_import::project(&prefix, self.profile_dir.as_deref())?;
             Ok(Some(ImportedFork {
                 synthetic: true,
                 display: prefix,
@@ -674,7 +684,7 @@ impl CodexThreadService {
             // 原生分叉已保留模型历史；工作台只复制自己拥有的显示结构。
             Ok(Some(ImportedFork {
                 synthetic: false,
-                display: turns.clone(),
+                display: turns,
                 context: Vec::new(),
             }))
         }
@@ -694,20 +704,12 @@ impl CodexThreadService {
             turns.extend(items.iter().cloned());
             cursor = next.clone();
             if cursor.is_null() {
-                if self.history_server.is_some() {
-                    let stored = self.context_store("contextGet", thread_id, None)?;
-                    if !stored.is_null() {
-                        if stored["status"] != "committed" {
-                            return Err("ai_context_import_delivery_uncertain".into());
-                        }
-                        let (mut imported, _) = crate::context_import::project(
-                            stored["turns"]
-                                .as_array()
-                                .ok_or("ai_context_import_invalid")?,
-                        )?;
-                        imported.extend(turns);
-                        turns = imported;
-                    }
+                if self.history_server.is_some()
+                    && let Some(stored) = self.stored_imported_turns(thread_id)?
+                {
+                    let (mut imported, _) = crate::context_import::project(&stored, None)?;
+                    imported.extend(turns);
+                    turns = imported;
                 }
                 return Ok(turns);
             }

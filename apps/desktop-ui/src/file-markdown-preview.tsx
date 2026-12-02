@@ -1,3 +1,4 @@
+import { observePreviewEnd } from "./preview-scroll";
 import { Children, Fragment, isValidElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
@@ -24,7 +25,7 @@ type View = { scope: object; content: string; page: MarkdownPage | null; loading
 type CopyState = { content: string; state: "idle" | "copying" | "done" | "error" };
 export const FILE_MARKDOWN_TIMEOUT_MS = 30_000;
 
-export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }: { content: string }) {
+export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content, continuous }: { content: string; continuous?: boolean }) {
   const active = usePageActive();
   const [attempt, setAttempt] = useState(0);
   const scope = useMemo(() => ({ content, attempt }), [content, attempt]);
@@ -39,11 +40,13 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
   const activeRef = useRef(active); activeRef.current = active;
   const viewRef = useRef(view); viewRef.current = view;
   const terminal = useRef<object | null>(null);
+  const [pages, setPages] = useState<MarkdownPage[]>([]);
+  const sentinel = useRef<HTMLDivElement>(null);
   const current = view.scope === scope ? view : null;
   const page = current?.page ?? null;
 
   useEffect(() => {
-    setView({ scope, content, page: null, loading: true, error: null }); setRequestedPage("1"); terminal.current = null;
+    setView({ scope, content, page: null, loading: true, error: null }); setRequestedPage("1"); setPages([]); terminal.current = null;
     return () => { if (channel.current?.scope === scope) channel.current.close(); };
   }, [scope]);
   useEffect(() => {
@@ -97,6 +100,11 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
           send({ type: "page", requestId: ++requestId.current, index: target, expand }); return;
         }
         rebuilding = false;
+        if (continuous) setPages(current => {
+          const already = current.findIndex(part => part.index === received.index);
+          if (already >= 0) return current.map(part => part.index === received.index ? received : part);
+          return [...current, received];
+        });
         if (channel.current?.worker === worker) channel.current.pending = false;
         setView({ scope, content, page: received, loading: false, error: null }); setRequestedPage(String(received.index + 1));
       };
@@ -104,7 +112,7 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
       worker.onmessageerror = () => fail("文档读取结果无效，请重试。");
       send({ type: "load", requestId: ++requestId.current, content });
     } catch { fail("文档解析服务无法启动，请重试。"); }
-  }, [content, active, attempt, scope]);
+  }, [content, active, attempt, scope, continuous]);
 
   useEffect(() => {
     setCopy({ content, state: "idle" });
@@ -112,14 +120,16 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
   }, [content, active]);
   useLayoutEffect(() => {
     const container = frame.current?.closest(".preview-document");
-    if (container) { container.scrollTop = 0; container.scrollLeft = 0; }
-  }, [content, page?.index, Boolean(page?.tree)]);
+    if (container && !continuous) { container.scrollTop = 0; container.scrollLeft = 0; }
+  }, [content, page?.index, Boolean(page?.tree), continuous]);
 
   const rendered = useMemo(() => {
-    if (!page?.tree) return { node: null, error: false };
-    try { return { node: toJsxRuntime(page.tree, { Fragment, components, jsx, jsxs, passKeys: true, passNode: true, ignoreInvalidStyle: true }), error: false }; }
+    const visible = continuous ? pages : page ? [page] : [];
+    try { return { node: visible.map(part => part.tree ? <Fragment key={part.index}>
+      {toJsxRuntime(part.tree, { Fragment, components, jsx, jsxs, passKeys: true, passNode: true, ignoreInvalidStyle: true })}
+    </Fragment> : null), error: false }; }
     catch { return { node: null, error: true }; }
-  }, [page?.tree]);
+  }, [continuous, page, pages]);
   useEffect(() => {
     if (rendered.error) { terminal.current = scope; channel.current?.close(); }
   }, [rendered.error, scope]);
@@ -129,6 +139,26 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
     setView({ scope, content, page, loading: true, error: null });
     currentChannel.send({ type: "page", requestId: ++requestId.current, index, expand });
   };
+  const lastIndex = page?.index;
+  const pageCount = page?.pageCount ?? 0;
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!continuous || !active || !node || current?.loading || lastIndex == null || lastIndex >= pageCount - 1) return;
+    const observer = new IntersectionObserver(entries => {
+      const worker = channel.current;
+      if (!worker || worker.pending || !entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      setView(value => ({ ...value, loading: true }));
+      worker.send({ type: "page", requestId: ++requestId.current, index: lastIndex + 1, expand: false });
+    }, { root: node.closest(".preview-document") });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [continuous, active, current?.loading, lastIndex, pageCount]);
+  useLayoutEffect(() => {
+    const contentFrame = frame.current;
+    if (!continuous || !page || !contentFrame || typeof ResizeObserver === "undefined") return;
+    return observePreviewEnd(contentFrame.closest(".preview-document"), contentFrame);
+  }, [continuous, Boolean(page)]);
   const copyAll = async () => {
     if (!activeRef.current) return;
     const generation = ++copyGeneration.current;
@@ -142,7 +172,7 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
   const copyStatus = copy.content === content ? copy.state : "idle";
   return <div className="preview-markdown-document" ref={frame}>
     <nav className="preview-text-pagination" aria-label="文档分页">
-      {page.pageCount > 1 ? <>
+      {page.pageCount > 1 && !continuous ? <>
         <div className="preview-text-page-buttons">
           <button disabled={current?.loading || page.index === 0} onClick={() => selectPage(0)} type="button">首页</button>
           <button disabled={current?.loading || page.index === 0} onClick={() => selectPage(page.index - 1)} type="button">上一页</button>
@@ -166,5 +196,8 @@ export const FileMarkdownPreview = memo(function FileMarkdownPreview({ content }
       <p>内容较大，尚未完整显示。</p>
       <button disabled={current?.loading} onClick={() => selectPage(page.index, true)} type="button">完整显示</button>
     </div> : rendered.node}
+    {continuous && page.index < page.pageCount - 1 && !page.oversize ? <div ref={sentinel}>
+      <button type="button" disabled={current?.loading} onClick={() => selectPage(page.index + 1)}>继续阅读</button>
+    </div> : null}
   </div>;
 });

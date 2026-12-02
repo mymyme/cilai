@@ -16,6 +16,7 @@ import { usePageActive } from "./page-visibility";
 import { ModelCatalogNotice, useModelCatalog } from "./use-model-catalog";
 import { PersonalRecordsDialog, type PersonalRecordKind, type PersonalReminderIntent } from "./personal-records";
 import { Select } from "./select";
+import { useModal } from "./use-modal";
 import "./personal-assistant.css";
 
 const draftKey = "conversation_personal_assistant";
@@ -143,7 +144,9 @@ export function PersonalAssistantPage(props: {
   const before = olderBefore === undefined ? (historyPage ? historyPage.before : current?.before) : olderBefore;
   const work = current?.work ?? [];
   const supplement = props.supplement;
-  const supplementCurrent = Boolean(supplement && work.some(item => item.runId === supplement.runId && item.waiting));
+  const supplementItem = supplement && work.find(item => item.runId === supplement.runId && item.waiting);
+  const supplementKey = supplement ? `assistant-supplement:${supplement.runId}` : null;
+  const supplementDraft = supplementKey ? drafts[supplementKey] ?? "" : "";
   const reminderIntent = props.reminderIntent;
   useEffect(() => {
     if (!active || !sessionId || reminderIntent?.runtimeSessionId !== sessionId) return;
@@ -255,7 +258,13 @@ export function PersonalAssistantPage(props: {
   }, [active, sessionId, requestView, running]);
 
   const acknowledge = useCallback((accepted: PendingSend) => {
-    setDrafts(values => values[draftKey] === accepted.draft ? { ...values, [draftKey]: "" } : values);
+    const key = accepted.workTarget ? `assistant-supplement:${accepted.workTarget.runId}` : draftKey;
+    setDrafts(values => {
+      if (values[key] !== accepted.draft) return values;
+      const next = { ...values };
+      delete next[key];
+      return next;
+    });
     setAttachmentGroups(values => ({ ...values, [draftKey]: (values[draftKey] ?? []).filter(item => !accepted.attachmentIds.includes(item.attachment.attachmentId)) }));
     setPending(value => value?.messageId === accepted.messageId ? null : value);
     setActionError(null);
@@ -328,17 +337,18 @@ export function PersonalAssistantPage(props: {
     } catch (error) { if (scopeRef.current === sessionId) setActionError(assistantError(error)); }
   };
 
-  const send = async (event?: FormEvent) => {
+  const send = async (event?: FormEvent, workTarget?: WorkSupplement) => {
     event?.preventDefault();
     if (!sessionId || !dispatchReady || sending.current || running || uploading || recovery?.isSubmitting()) return;
     if (pending) { await reconcile(pending); return; }
-    if (supplement ? !supplementCurrent || !draft.trim() || attachments.length
+    if (workTarget ? !supplementItem || !supplementDraft.trim()
       : !selectedModel || (!draft.trim() && !attachments.length)) return;
     const attempt = {
-      messageId: `${supplement ? "pa-work" : "pa-user"}-${crypto.randomUUID()}`, draft,
+      messageId: `${workTarget ? "pa-work" : "pa-user"}-${crypto.randomUUID()}`,
+      draft: workTarget ? supplementDraft : draft,
       modelId: selectedModel?.modelId ?? "", connectionId: selectedModel?.connectionId ?? null, effort,
-      attachmentIds: attachments.map(item => item.attachment.attachmentId),
-      workTarget: supplement ?? undefined,
+      attachmentIds: workTarget ? [] : attachments.map(item => item.attachment.attachmentId),
+      workTarget,
     };
     sending.current = true;
     setBusy(true);
@@ -430,7 +440,7 @@ export function PersonalAssistantPage(props: {
     if (!selected || !sessionId || !dispatchReady || pending || uploading) return;
     setUploading(true);
     try {
-      for (const file of Array.from(selected).slice(0, Math.max(0, 8 - attachments.length))) {
+      for (const file of Array.from(selected)) {
         const attachment = await stageAiAttachment(file);
         if (scopeRef.current !== sessionId) return;
         setAttachmentGroups(value => ({ ...value, [draftKey]: [...(value[draftKey] ?? []), { attachment, previewUrl: "" }] }));
@@ -477,10 +487,9 @@ export function PersonalAssistantPage(props: {
     if (width && width <= 760) setPanelOpen(false);
   };
   const selectSupplement = (item: WorkSupplement) => {
-    if (pending || busy) return;
+    if (busy || pending && pending.workTarget?.runId !== item.runId) return;
+    setActionError(null);
     props.onSupplementChange?.({ id: item.id, runId: item.runId, title: item.title });
-    closeNarrowPanel();
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('.pa-page [aria-label="给个人助理发消息"]')?.focus());
   };
   const locateMessage = async (id: string) => {
     if (historyRequest.current) return;
@@ -511,7 +520,7 @@ export function PersonalAssistantPage(props: {
 
   return <section className="pa-page" onKeyDown={event => {
     if (event.key !== "Escape" || (event.target instanceof Element && event.target.closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]'))) return;
-    if (records && records.session === sessionId) return;
+    if (supplement || records && records.session === sessionId) return;
     if (noteOpen) setNoteOpen(false);
     else if (panelOpen) closePanel(); }}>
     <header className="pa-header">
@@ -632,11 +641,16 @@ export function PersonalAssistantPage(props: {
             </section> : null}
           </div>
         </ConversationMessageList>
-        {actionError ? <div className="ai-recovered-send" data-failed="true" role="alert"><div><span>{actionError}</span></div></div> : null}
+        {waitingWork.length ? <div className="pa-pending-actions" aria-label="待补事项">
+          {waitingWork.map(item => <button className="pa-button" key={item.runId} type="button" onClick={() => selectSupplement(item)}>
+            <span>{item.title}</span><strong>补充信息</strong>
+          </button>)}
+        </div> : null}
+        {actionError && !supplement ? <div className="ai-recovered-send" data-failed="true" role="alert"><div><span>{actionError}</span></div></div> : null}
         <ModelCatalogNotice catalog={catalog} variant="conversation"/>
         <ConversationComposer onSubmit={event => void send(event)}
           leadingAction={<ConversationComposerAdd canAttachMedia mediaDescription="添加附件"
-            disabled={!dispatchReady || uploading || Boolean(pending) || Boolean(supplement)} hasFile={attachments.length > 0}
+            disabled={!dispatchReady || uploading || Boolean(pending)} hasFile={attachments.length > 0}
             onOpenMedia={() => files.current?.click()}/>}
           actions={<>
             <ConversationModelPicker displayModel={selectedModel} onOpen={catalog.refreshOnOpen} historical={Boolean(entries.length)} loading={catalog.loading}
@@ -646,15 +660,11 @@ export function PersonalAssistantPage(props: {
               ? <PauseReplyButton disabled={!dispatchReady || busy || !activeStatuses.has(current.run.status) || current.run.status === "terminating"} onPause={() => void pauseReply()}/>
               : recovery && (continuing || canContinue) ? <ContinueReplyButton recovery={recovery} disabled={recovery.disabled}/>
               : <ConversationActionButton aria-label={busy ? "发送中" : pending ? "核对送达" : "发送"} title={pending ? "核对送达" : "发送"}
-                type="submit" disabled={!dispatchReady || running || busy || uploading || (!pending && (supplement ? !supplementCurrent || !draft.trim() || Boolean(attachments.length)
-                  : !selectedModel || (!draft.trim() && !attachments.length)))}/>}
+                type="submit" disabled={!dispatchReady || running || busy || uploading || (!pending && (!selectedModel || (!draft.trim() && !attachments.length)))}/>}
           </>}>
           {attachments.length ? <DraftAttachments items={attachments} removable={!pending} onRemove={id => {
             void discardAiAttachment(id).then(() => setAttachmentGroups(value => ({ ...value, [draftKey]: (value[draftKey] ?? []).filter(item => item.attachment.attachmentId !== id) }))).catch(error => setActionError(assistantError(error)));
           }}/> : null}
-          {supplement ? <div className="pa-actions"><span>补充给「{supplement.title}」</span>
-            <button className="pa-link" type="button" disabled={Boolean(pending)} onClick={() => props.onSupplementChange?.(null)}>取消</button>
-          </div> : null}
           <div className="ai-composer-input">
             <ConversationDraftInput aria-label="给个人助理发消息" placeholder="给个人助理发消息" value={draft}
               readOnly={busy || Boolean(pending)} onValueChange={value => setDrafts(values => ({ ...values, [draftKey]: value }))} rows={1} wrap="soft"
@@ -664,6 +674,13 @@ export function PersonalAssistantPage(props: {
         <input type="file" ref={files} className="ai-media-input" aria-hidden="true" multiple tabIndex={-1} onChange={event => void stageFiles(event.currentTarget.files)}/>
       </ConversationStage>
     </div>
+    {active && supplement && supplementKey && sessionId ? <WorkSupplementDialog
+      title={supplement.title} waiting={supplementItem ? supplementItem.waiting : null}
+      draft={supplementDraft} busy={busy} checking={pending?.workTarget?.runId === supplement.runId}
+      disabled={!dispatchReady || running || uploading} error={actionError}
+      onChange={value => setDrafts(values => ({ ...values, [supplementKey]: value }))}
+      onClose={() => { props.onSupplementChange?.(null); if (!pending) setActionError(null); }}
+      onSubmit={event => void send(event, supplement)}/> : null}
     {historyTransfer.dialog}
     {active && records && records.session === sessionId && dispatchReady ? <PersonalRecordsDialog
       key={records.token ?? records.recordId ?? records.kind} kind={records.kind} runtimeSessionId={records.session}
@@ -675,4 +692,34 @@ export function PersonalAssistantPage(props: {
       onClose={closeRecords}
       onLocateSource={id => { setRecords(null); void locateMessage(id); }}/> : null}
   </section>;
+}
+
+function WorkSupplementDialog({ title, waiting, draft, busy, checking, disabled, error, onChange, onClose, onSubmit }: {
+  title: string;
+  waiting: AssistantWorkItem["waiting"];
+  draft: string;
+  busy: boolean;
+  checking: boolean;
+  disabled: boolean;
+  error: string | null;
+  onChange: (value: string) => void;
+  onClose: () => void;
+  onSubmit: (event: FormEvent) => void;
+}) {
+  const ref = useModal<HTMLDivElement>({ onClose, busy });
+  return <div ref={ref} className="project-delete-backdrop" role="dialog" aria-modal="true" aria-label="补充信息">
+    <form className="project-delete-dialog pa-supplement" onSubmit={onSubmit}>
+      <h3>补充信息</h3>
+      <strong>{title}</strong>
+      {waiting ? <div className="pa-supplement-question"><p>{waiting.question}</p>{waiting.impact ? <p>{waiting.impact}</p> : null}</div>
+        : <p role="status">这项工作已更新，请查看当前待补事项。</p>}
+      <ConversationDraftInput aria-label="补充内容" autoFocus disabled={busy || !waiting || checking} maxLength={6000}
+        value={draft} onValueChange={onChange} rows={4}/>
+      {error ? <p className="workbench-operation-error" role="alert">{error}</p> : null}
+      <div className="project-delete-actions">
+        <button disabled={busy} onClick={onClose} type="button">关闭</button>
+        <button disabled={busy || disabled || (!checking && (!waiting || !draft.trim()))} type="submit">{checking ? "核对送达" : "发送补充"}</button>
+      </div>
+    </form>
+  </div>;
 }

@@ -603,6 +603,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../../migrations/0079_add_personal_application_restart.sql"),
         rebuilds_foreign_key_parent: false,
     },
+    Migration {
+        version: 80,
+        name: "add_personal_office_plugin",
+        sql: include_str!("../../../migrations/0080_add_personal_office_plugin.sql"),
+        rebuilds_foreign_key_parent: false,
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -611,6 +617,38 @@ struct Migration {
     name: &'static str,
     sql: &'static str,
     rebuilds_foreign_key_parent: bool,
+}
+
+impl SqlitePersistence {
+    /// # Errors
+    /// Returns a database error if the current plugin state is unavailable.
+    pub fn office_plugin_state(&self) -> Result<(String, bool, i64), PersistenceError> {
+        self.connection
+            .query_row(
+                "SELECT owner, enabled, revision FROM office_plugin_state WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(database_error("read Office plugin state"))
+    }
+
+    /// # Errors
+    /// Returns a database error if the new state cannot be persisted.
+    pub fn set_office_plugin_state(
+        &mut self,
+        owner: &str,
+        revision: i64,
+        enabled: bool,
+    ) -> Result<bool, PersistenceError> {
+        self.connection
+            .execute(
+                "UPDATE office_plugin_state SET enabled = ?3, revision = revision + 1
+             WHERE singleton = 1 AND owner = ?1 AND revision = ?2",
+                rusqlite::params![owner, revision, enabled],
+            )
+            .map(|changed| changed == 1)
+            .map_err(database_error("set Office plugin state"))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

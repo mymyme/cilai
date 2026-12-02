@@ -37,8 +37,12 @@ test("受理响应丢失保留原文，只核对回执，点击核对不会重�
 test("待补信息绑定准确工作运行，原目标变化后不能误发到另一项",async()=>{
   host.work=[{id:"target",runId:"work-run",title:"准备方案",projectId:null,projectName:null,taskId:null,status:"waiting_user",waiting:{question:"预算多少",impact:"需要预算"},updatedAt:1}];
   render(<PersonalAssistantPage supplement={{id:"target",runId:"work-run",title:"准备方案"}}/>);
-  await waitFor(()=>expect(host.invoke).toHaveBeenCalledWith("ai_personal_assistant_view",expect.anything()));const input=await write("预算一万元");
-  await waitFor(()=>expect((screen.getByRole("button",{name:"发送"}) as HTMLButtonElement).disabled).toBe(false));fireEvent.click(screen.getByRole("button",{name:"发送"}));
+  const main = await write("这条草稿保留");
+  const input = await screen.findByRole("textbox", { name: "补充内容" }) as HTMLTextAreaElement;
+  await screen.findByText("预算多少");
+  fireEvent.change(input, { target: { value: "预算一万元" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送补充" }));
+  expect(main.value).toBe("这条草稿保留");
   await waitFor(()=>expect(host.invoke).toHaveBeenCalledWith("ai_personal_assistant_send",expect.objectContaining({workRunId:"work-run",content:"预算一万元"})));
   await waitFor(()=>expect(input.value).toBe(""));expect(host.invoke.mock.calls.some(([name])=>name==="model_execution_preflight")).toBe(false);
 });

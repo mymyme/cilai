@@ -21,7 +21,7 @@ export type ContextMenuState = { x: number; y: number; items: ContextMenuItem[] 
  * menu — "Look Up", "Translate", "Search with Baidu" — which knows nothing about the object under
  * the cursor. This renders the app's own menu at the cursor instead.
  */
-export function ContextMenu(props: { state: ContextMenuState; onClose: () => void }) {
+export function ContextMenu(props: { state: ContextMenuState; container?: HTMLElement; onClose: () => void }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const { state, onClose } = props;
@@ -81,12 +81,12 @@ export function ContextMenu(props: { state: ContextMenuState; onClose: () => voi
           type="button"
           onClick={() => { onClose(); item.onSelect(); }}>{item.icon}{item.label}</button>)}
     </div>,
-    document.body,
+    props.container ?? document.body,
   );
 }
 
 /** Opens a menu at the cursor and keeps the browser's own menu from appearing alongside it. */
-export function openContextMenu(event: React.MouseEvent, items: ContextMenuItem[]): ContextMenuState {
+export function openContextMenu(event: Pick<MouseEvent, "clientX" | "clientY" | "preventDefault" | "stopPropagation">, items: ContextMenuItem[]): ContextMenuState {
   event.preventDefault();
   event.stopPropagation();
   return { x: event.clientX, y: event.clientY, items };

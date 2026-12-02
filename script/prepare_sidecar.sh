@@ -85,6 +85,7 @@ test -x "$SIDECAR_DIR/cilai-app-server-$TARGET_TRIPLE"
 # codex-runtime 保留官方完整发行包布局，源码及 Cargo.lock 不作任何改写。
 node scripts/prepare-codex-runtime.mjs "$SIDECAR_DIR"
 test -x "$SIDECAR_DIR/codex-runtime/bin/codex-app-server"
+node scripts/prepare-office-runtime.mjs target "$PROFILE"
 
 PDF_RENDERER="$SIDECAR_DIR/cilai-pdf-renderer-$TARGET_TRIPLE"
 SWIFT_FLAGS=(-target "$SWIFT_TARGET" -framework PDFKit -framework AppKit -debug-prefix-map "$BUILD_ROOT=/cilai/build" -file-prefix-map "$BUILD_ROOT=/cilai/build")

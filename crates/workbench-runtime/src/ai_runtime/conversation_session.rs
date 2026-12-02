@@ -322,7 +322,6 @@ fn apply_changes(
                         req.permission_mode.as_str(),
                         "read-only" | "workspace-write" | "request" | "auto-review" | "full-access"
                     )
-                    || req.attachment_ids.len() > MAX_MESSAGE_ATTACHMENTS
                 {
                     return Err("conversation_queue_invalid".to_owned());
                 }

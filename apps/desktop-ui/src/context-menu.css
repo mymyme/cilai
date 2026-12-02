@@ -33,3 +33,14 @@
 
 /* Rules group the actions the way the menu is read: open, collaborate, copy, inspect, system. */
 .context-menu hr { height: 1px; margin: 5px 8px; border: 0; background: var(--border-subtle); }
+
+.image-copy-feedback {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}

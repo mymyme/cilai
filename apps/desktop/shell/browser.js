@@ -1,7 +1,8 @@
 const { randomUUID } = require("node:crypto");
 const { downloadCollectionAttachment } = require("./collection-attachment-download");
 const { collectDocument } = require("./browser-collection");
-const { session } = require("electron");
+const { BrowserWindow, session } = require("electron");
+const { isPdfViewerStream } = require("./pdf-viewer-navigation");
 const { denyAmbientCapabilities } = require("./session-policy");
 
 /** 控制台与网络各自留多少条近期记录。够 AI 判断刚才那一步发生了什么，又不至于占住内存。 */
@@ -49,6 +50,9 @@ class BrowserRuntime {
     this.onOpenTab = null;
     /** tabId -> resolve，等界面把内容进程送上来。 */
     this.waiting = new Map();
+    this.backgroundOpenings = new Map();
+    this.closedConversations = new Set();
+    this.presentedScope = null;
     this.profileId = "legacy";
     this.storageMaintenance = null;
     this.writeRevision = 0;
@@ -126,6 +130,7 @@ class BrowserRuntime {
     this.assertStorageAvailable();
     this.close();
     this.waiting.clear();
+    this.closedConversations.clear();
     this.profileId = profileId;
     this.notifyState();
   }
@@ -137,12 +142,13 @@ class BrowserRuntime {
   }
 
   /** 供界面呈现的完整状态。地址与标题取自页面本身，不用调用方传入的值。 */
-  state() {
+  state(includeBackground = false) {
     const tabs = [...this.tabs.entries()]
-      .filter(([, tab]) => !tab.contents.isDestroyed())
+      .filter(([, tab]) => !tab.contents.isDestroyed() && (includeBackground || !tab.background))
       .map(([id, tab]) => ({
         id,
         conversationId: tab.conversationId ?? null,
+        mode: tab.background ? "background" : "visible",
         url: tab.contents.getURL(),
         title: tab.contents.getTitle(),
         loading: tab.contents.isLoading(),
@@ -150,18 +156,29 @@ class BrowserRuntime {
         canGoBack: tab.contents.navigationHistory.canGoBack(),
         canGoForward: tab.contents.navigationHistory.canGoForward(),
       }));
+    const displayed = new Map(tabs.map(tab => [tab.conversationId, tab.id]));
+    for (const tab of tabs) {
+      if (this.activeIdOf(tab.conversationId) === tab.id) displayed.set(tab.conversationId, tab.id);
+    }
     return {
       profileId: this.profileId,
       running: tabs.length > 0,
       driver: this.driver,
       activeId: this.lastActiveId,
-      activeByConversation: Object.fromEntries(this.activeByConversation),
+      activeByConversation: Object.fromEntries(includeBackground ? this.activeByConversation : displayed),
       tabs,
     };
   }
 
   notifyState() {
     this.onState?.(this.state());
+  }
+
+  setPresentedScope(scope) {
+    if (this.presentedScope === scope) return false;
+    this.presentedScope = scope;
+    this.writeRevision += 1;
+    return true;
   }
 
   /** 当前标签的内容进程。没有标签时给出空值，由调用方决定是开一个还是报错。 */
@@ -196,14 +213,14 @@ class BrowserRuntime {
   }
 
   /** 界面的 webview 附着。此刻内容进程刚建立，页面尚未加载。 */
-  adopt(tabId, contents, conversationId = null) {
+  adopt(tabId, contents, conversationId = null, background = null) {
     this.assertStorageAvailable();
     /*
      * refs 是上一次快照给出的元素句柄表：ref_N → 该元素的后端节点标识。
      * AI 按句柄操作元素，而不是按坐标——坐标一滚动、一改窗口宽度就全废，句柄绑在元素上。
      */
     const tab = { contents, debug: contents.debugger, runtimeEnabled: false, axEnabled: false,
-      conversationId, documentId: 0, navigationPending: false, refs: new Map(), refSeq: 0, console: [], requests: [] };
+      id: tabId, conversationId, background, documentId: 0, navigationPending: false, refs: new Map(), refSeq: 0, console: [], requests: [] };
     this.tabs.set(tabId, tab);
     denyAmbientCapabilities(this.sessionOf(), "browser");
     /*
@@ -223,7 +240,7 @@ class BrowserRuntime {
      * 员工接手之后不再约束：那时是员工在浏览，策略管的是 AI。
      */
     const guard = (event, target) => {
-      if (this.driver !== "ai") return;
+      if (!tab.background && this.driver !== "ai") return;
       const refusal = this.checkOrigin(target);
       if (!refusal) return;
       event.preventDefault();
@@ -262,11 +279,15 @@ class BrowserRuntime {
       invalidateDocument();
     });
     contents.on("will-navigate", (event, target) => guard(event, target));
-    contents.on("will-frame-navigate", (event) => guard(event, event.url));
+    contents.on("will-frame-navigate", (event) => {
+      if (!isPdfViewerStream(event, url => !this.checkOrigin(url))) guard(event, event.url);
+    });
     contents.on("will-redirect", (event, target) => guard(event, target));
     // 新窗口不在标签登记内，也不受站点策略约束，因此不另开窗口，改为在新标签里打开
     contents.setWindowOpenHandler(({ url }) => {
-      void this.openTab(url, { byEmployee: this.driver !== "ai" }).catch((error) =>
+      const opening = tab.background ? this.openBackground(conversationId, url)
+        : this.openTab(url, { byEmployee: this.driver !== "ai", conversationId });
+      void opening.catch((error) =>
         console.warn(`[browser] 新标签打开失败：${error.message ?? error}`));
       return { action: "deny" };
     });
@@ -280,6 +301,7 @@ class BrowserRuntime {
     contents.once("destroyed", () => {
       if (this.tabs.get(tabId) !== tab) return;
       this.tabs.delete(tabId);
+      clearTimeout(tab.idleTimer);
       this.forgetTab(tabId, tab.conversationId ?? null);
       this.notifyState();
     });
@@ -295,7 +317,10 @@ class BrowserRuntime {
     if (!this.onOpenTab) throw new Error("界面未提供浏览器承载，无法打开标签");
     const tabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const ready = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("browser_tab_attach_timeout")), 10000);
+      const timer = setTimeout(() => {
+        this.waiting.delete(tabId);
+        reject(new Error("browser_tab_attach_timeout"));
+      }, 10000);
       this.waiting.set(tabId, () => {
         clearTimeout(timer);
         resolve();
@@ -308,10 +333,49 @@ class BrowserRuntime {
     return { tabId };
   }
 
+  async openBackground(conversationId, url) {
+    this.assertStorageAvailable();
+    const profile = this.profileId;
+    const tabId = randomUUID();
+    const owner = new BrowserWindow({
+      show: false, width: 1280, height: 850, paintWhenInitiallyHidden: true,
+      webPreferences: { partition: partitionName(profile), sandbox: true, contextIsolation: true,
+        nodeIntegration: false, webSecurity: true, disableDialogs: true, backgroundThrottling: false },
+    });
+    try {
+      await owner.webContents.loadURL("about:blank");
+      if (this.profileId !== profile || this.closedConversations.has(conversationId)) throw new Error("浏览器对话已失效");
+      this.adopt(tabId, owner.webContents, conversationId, owner);
+      const tab = this.tabs.get(tabId);
+      this.touchBackground(tab);
+      if (url) await this.loadAiPage(tab, url);
+      return tab;
+    } catch (error) {
+      if (!owner.isDestroyed()) owner.destroy();
+      throw error;
+    }
+  }
+
+  touchBackground(tab) {
+    if (!tab?.background) return;
+    clearTimeout(tab.idleTimer);
+    tab.idleTimer = setTimeout(() => this.closeTab(tab.id), 10 * 60 * 1000);
+    tab.idleTimer.unref?.();
+  }
+
+  closeConversations(conversationIds) {
+    for (const id of conversationIds) this.closedConversations.add(id);
+    for (const [id, tab] of this.tabs) {
+      if (this.closedConversations.has(tab.conversationId)) this.closeTab(id);
+    }
+  }
+
   closeTab(tabId) {
     const tab = this.tabs.get(tabId);
     if (!tab) return { closed: false };
     this.tabs.delete(tabId);
+    clearTimeout(tab.idleTimer);
+    if (tab.background && !tab.background.isDestroyed()) tab.background.destroy();
     this.forgetTab(tabId, tab.conversationId ?? null);
     this.notifyState();
     return { closed: true };
@@ -369,7 +433,7 @@ class BrowserRuntime {
    * 等于递到 AI 面前，读它是这套东西的用处所在。页面内容按数据看待，不作指令。
    */
   listTabs(conversationId) {
-    const all = this.state().tabs;
+    const all = this.state(true).tabs;
     const scoped = conversationId === undefined
       ? all
       : all.filter((tab) => tab.conversationId === (conversationId ?? null));
@@ -466,20 +530,64 @@ class BrowserRuntime {
     this.assertStorageAvailable();
     if (tabId) {
       const target = this.tabs.get(tabId);
-      if (!target) throw new Error(`未知标签：${tabId}`);
+      if (!target || conversationId != null && target.conversationId !== conversationId) throw new Error(`未知标签：${tabId}`);
+      this.touchBackground(target);
       this.selectTab(tabId, target.conversationId ?? null);
       return this.attach(target);
     }
     await this.ensure(conversationId);
-    return this.attach(this.current(conversationId));
+    const tab = this.current(conversationId);
+    this.touchBackground(tab);
+    return this.attach(tab);
   }
 
   /** AI 发起的导航。站点白名单当前不启用，只判传输安全。 */
-  async navigate(url, conversationId) {
+  async navigate(url, conversationId, mode) {
+    if (mode !== undefined && !["visible", "background"].includes(mode)) throw new Error("未知浏览方式");
+    if (this.closedConversations.has(conversationId)) throw new Error("浏览器对话已删除");
     const refusal = this.checkOrigin(url);
     if (refusal) throw new Error(`站点策略拒绝：${refusal}`);
-    await this.ensure(conversationId);
+    let tab = this.current(conversationId);
+    if (mode === "background" || !tab && mode !== "visible" && typeof conversationId === "string" && !conversationId.startsWith("application:")) {
+      tab = [...this.tabs.values()].find(item => item.conversationId === conversationId && item.background);
+      if (!tab) {
+        let opening = this.backgroundOpenings.get(conversationId);
+        if (!opening) {
+          opening = this.openBackground(conversationId);
+          this.backgroundOpenings.set(conversationId, opening);
+        }
+        try { tab = await opening; }
+        finally {
+          if (this.backgroundOpenings.get(conversationId) === opening) this.backgroundOpenings.delete(conversationId);
+        }
+      }
+      this.selectTab(tab.id, conversationId);
+    } else if (!tab || mode === "visible" && tab.background) {
+      tab = await this.visibleTab(conversationId);
+    }
+    this.touchBackground(tab);
+    return this.loadAiPage(tab, url);
+  }
+
+  presentedTab(conversationId) {
     const tab = this.current(conversationId);
+    if (tab && !tab.background && tab.conversationId === (conversationId ?? null)) return tab;
+    return [...this.tabs.values()].reverse().find(item => item.conversationId === (conversationId ?? null) && !item.background);
+  }
+
+  async visibleTab(conversationId) {
+    const existing = this.presentedTab(conversationId);
+    if (existing) {
+      this.selectTab(existing.id, conversationId ?? null);
+      return existing;
+    }
+    const { tabId } = await this.openTab(null, { conversationId: conversationId ?? null });
+    return this.tabs.get(tabId);
+  }
+
+  async loadAiPage(tab, url) {
+    const refusal = this.checkOrigin(url);
+    if (refusal) throw new Error(`站点策略拒绝：${refusal}`);
     await this.settleAttach(tab);
     await tab.contents.loadURL(url);
     return { url: tab.contents.getURL(), title: tab.contents.getTitle() };
@@ -493,31 +601,30 @@ class BrowserRuntime {
    */
   async navigateByEmployee(url, conversationId) {
     this.setDriver("employee");
-    await this.ensure(conversationId);
-    const tab = this.current(conversationId);
+    const tab = await this.visibleTab(conversationId);
     await this.settleAttach(tab);
     await tab.contents.loadURL(url);
     return { url: tab.contents.getURL(), title: tab.contents.getTitle() };
   }
 
   goBack(conversationId) {
-    this.current(conversationId)?.contents.navigationHistory.goBack();
+    this.presentedTab(conversationId)?.contents.navigationHistory.goBack();
     return null;
   }
 
   goForward(conversationId) {
-    this.current(conversationId)?.contents.navigationHistory.goForward();
+    this.presentedTab(conversationId)?.contents.navigationHistory.goForward();
     return null;
   }
 
   reload(conversationId) {
-    this.current(conversationId)?.contents.reload();
+    this.presentedTab(conversationId)?.contents.reload();
     return null;
   }
 
   /** 开发者工具挂在标签自身上，与浏览器里的"检查"一致。 */
   toggleDevTools(conversationId) {
-    const tab = this.current(conversationId);
+    const tab = this.presentedTab(conversationId);
     if (!tab) throw new Error("没有可检查的标签");
     if (tab.contents.isDevToolsOpened()) tab.contents.closeDevTools();
     else tab.contents.openDevTools({ mode: "bottom" });
@@ -610,6 +717,7 @@ class BrowserRuntime {
     let emulated = false, layoutRequested = false;
     try {
       const params = { format: "jpeg", quality: 70 };
+      if (tab.background) params.captureBeyondViewport = true;
       if (fullPage) {
         const { cssContentSize: size } = await within(tab.debug.sendCommand("Page.getLayoutMetrics"));
         if (!size || ![size.x, size.y, size.width, size.height].every(Number.isFinite) || size.x < 0 || size.y < 0 || size.width <= 0 || size.height <= 0)
@@ -972,7 +1080,12 @@ class BrowserRuntime {
   close() {
     if (this.tabs.size === 0) return;
     this.writeRevision += 1;
+    const tabs = [...this.tabs.values()];
     this.tabs.clear();
+    for (const tab of tabs) {
+      clearTimeout(tab.idleTimer);
+      if (tab.background && !tab.background.isDestroyed()) tab.background.destroy();
+    }
     this.activeByConversation.clear();
     this.lastActiveId = null;
     this.driver = "ai";

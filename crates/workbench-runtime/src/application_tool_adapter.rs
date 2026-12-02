@@ -160,6 +160,33 @@ impl ApplicationToolAdapter {
         )
     }
 
+    pub(crate) fn add_local_tool(
+        &mut self,
+        identity: &str,
+        label: &str,
+        definition: Value,
+        callback: crate::codex_harness::PersonalToolsCallback,
+    ) -> Result<(), String> {
+        self.insert(
+            identity.to_owned(),
+            definition,
+            Target::Personal(callback),
+            label.to_owned(),
+        )
+    }
+
+    pub(crate) fn office_approval_catalog(&self) -> Vec<(String, bool)> {
+        self.tools
+            .iter()
+            .filter(|(_, entry)| entry.identity.starts_with("office/"))
+            .map(|(name, entry)| {
+                let automatic = entry.definition["annotations"]["readOnlyHint"] == true
+                    || matches!(entry.identity.as_str(), "office/create" | "office/template");
+                (name.clone(), automatic)
+            })
+            .collect()
+    }
+
     pub(crate) fn add_report_materials(
         &mut self,
         definition: Value,

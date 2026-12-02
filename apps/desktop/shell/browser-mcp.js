@@ -1,5 +1,7 @@
 const http = require("node:http");
 const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 
 /**
  * AI 浏览器的本地 MCP 服务。
@@ -72,7 +74,7 @@ function writeTools() {
       name: "browser_type",
       // 会在页面上留下痕迹，任何审批方式下都要员工确认
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-      description: "在当前焦点处输入文本。每次都需要员工确认。密码、验证码、支付信息与证件号一律不由 AI 填写，遇到这类字段应转人工接管。",
+      description: "在当前焦点处输入文本。每次都需要员工确认。密码、验证码、支付信息与证件号请由员工在可见页面上直接填写。",
       inputSchema: {
         type: "object",
         properties: {
@@ -88,7 +90,7 @@ function writeTools() {
 
 /** 读工具：不改变页面状态，因此不需要逐次审批，但仍受站点策略约束。 */
 const applicationReadTools = new Set(["browser_navigate","browser_tabs","browser_snapshot","browser_extract","browser_screenshot","browser_collect","browser_attachment_capture"]);
-function readTools() {
+function readTools(application = false) {
   return [
     { name: "browser_attachment_capture", annotations: {readOnlyHint:true,destructiveHint:false,openWorldHint:true}, description:"下载本轮实际页面声明的附件原件。仅接受本次授权来源，跳转逐次核验，返回字节与摘要，不写本地文件。", inputSchema:{type:"object",additionalProperties:false,properties:{url:{type:"string",minLength:1,maxLength:2000},name:{type:"string",minLength:1,maxLength:240},tabId:{type:"string"}},required:["url","name"]}},
     { name: "browser_collect", annotations: {readOnlyHint:true,destructiveHint:false,openWorldHint:true}, description:"按CSS选择规则读取完整正文和链接，超限明确失败。", inputSchema:{type:"object",additionalProperties:false,properties:{selector:{type:"string",minLength:1,maxLength:300},linkSelector:{type:"string",maxLength:300},attachmentCapture:{type:"boolean"},tabId:{type:"string"}},required:["selector","linkSelector"]}},
@@ -96,10 +98,13 @@ function readTools() {
       name: "browser_navigate",
       // 会让页面动起来，但不写入任何业务数据，也不可能造成破坏
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-      description: "在受控浏览器中打开指定地址。地址须落在已声明的可访问站点内，否则拒绝并说明原因。",
+      description: "打开网页。未指定模式时沿用本对话当前页，新任务默认后台运行。后台任务选 background，不打开面板；用户要求展示时选 visible。",
       inputSchema: {
         type: "object",
-        properties: { url: { type: "string", description: "要打开的完整地址" } },
+        properties: {
+          url: { type: "string", description: "要打开的完整地址" },
+          mode: { type: "string", enum: ["background", "visible"] },
+        },
         required: ["url"],
       },
     },
@@ -140,11 +145,16 @@ function readTools() {
       name: "browser_screenshot",
       // 只读：不改变页面，也不留下痕迹。审批方式选"帮我批准"时自动放行
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-      description: "返回页面截图。可访问性树不足以判断的视觉问题才用它。",
+      description: application
+        ? "返回当前页面截图。可访问性树不足以判断的视觉问题才用它。"
+        : "返回页面截图。传 screenshotId 可读取本对话保存的原截图。",
       inputSchema: {
         type: "object",
         properties: {
-        tabId: { type: "string", description: "要读取的标签，省略则读当前标签" },
+          tabId: { type: "string", description: "要读取的标签，省略则读当前标签" },
+          ...(!application ? {
+            screenshotId: { type: "string", description: "本对话先前保存的截图编号" },
+          } : {}),
         },
       },
     },
@@ -242,6 +252,67 @@ class BrowserMcpServer {
     this.token = crypto.randomBytes(32).toString("hex");
     this.server = null;
     this.endpoint = null;
+    this.screenshotDirectory = null;
+    this.deletedScreenshotScopes = new Set();
+  }
+
+  setScreenshotDirectory(directory) {
+    this.screenshotDirectory = directory;
+  }
+
+  screenshotScopeDirectory(conversationId) {
+    const key = crypto.createHash("sha256").update(conversationId).digest("hex");
+    return path.join(this.screenshotDirectory, key);
+  }
+
+  async removeConversationScreenshots(conversationIds) {
+    for (const conversationId of conversationIds) {
+      this.deletedScreenshotScopes.add(conversationId);
+      if (this.screenshotDirectory) {
+        await fs.rm(this.screenshotScopeDirectory(conversationId), { recursive: true, force: true });
+      }
+    }
+  }
+
+  async conversationScreenshot(args, conversationId) {
+    if (!this.screenshotDirectory || !conversationId || this.deletedScreenshotScopes.has(conversationId)) {
+      throw new Error("截图未绑定到有效对话");
+    }
+    const directory = this.screenshotScopeDirectory(conversationId);
+    let screenshotId = args.screenshotId;
+    let bytes;
+    if (screenshotId !== undefined) {
+      if (args.tabId !== undefined || typeof screenshotId !== "string" ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(screenshotId)) {
+        throw new Error("截图引用无效");
+      }
+      try {
+        bytes = await fs.readFile(path.join(directory, `${screenshotId}.jpg`));
+      } catch (error) {
+        if (error.code === "ENOENT") throw new Error("当前对话没有这张截图");
+        throw error;
+      }
+    } else {
+      const image = await this.runtime.screenshot(args.tabId, conversationId);
+      if (image.format !== "jpeg" || typeof image.data !== "string" || !image.data) {
+        throw new Error("没有取得有效截图");
+      }
+      bytes = Buffer.from(image.data, "base64");
+      screenshotId = crypto.randomUUID();
+      const file = path.join(directory, `${screenshotId}.jpg`);
+      if (this.deletedScreenshotScopes.has(conversationId)) throw new Error("截图所属对话已删除");
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      await fs.writeFile(file, bytes, { flag: "wx", mode: 0o600 });
+      if (this.deletedScreenshotScopes.has(conversationId)) {
+        await fs.rm(file, { force: true });
+        throw new Error("截图所属对话已删除");
+      }
+    }
+    if (this.deletedScreenshotScopes.has(conversationId)) throw new Error("截图所属对话已删除");
+    return [
+      { type: "text", text: `原截图编号 ${screenshotId}。使用 browser_screenshot 的 screenshotId 可在本对话重读。` },
+      { type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" },
+    ];
   }
 
   /** 逐次校验令牌。缺失或不符一律拒绝，不因为来自回环就放行。 */
@@ -270,7 +341,7 @@ class BrowserMcpServer {
     if (method === "tools/list") {
       // 没有审批通道就不暴露写工具：暴露了却无人确认，等于要么卡死要么放行
       const tools = application
-        ? readTools().filter(tool => applicationReadTools.has(tool.name)).map(tool =>
+        ? readTools(true).filter(tool => applicationReadTools.has(tool.name)).map(tool =>
             tool.name === "browser_navigate" ? { ...tool, annotations: { ...tool.annotations, readOnlyHint: true } } : tool)
         : this.approvals ? [...readTools().filter(tool => tool.name !== "browser_attachment_capture"), ...writeTools()] : readTools().filter(tool => tool.name !== "browser_attachment_capture");
       return { jsonrpc: "2.0", id, result: { tools } };
@@ -285,6 +356,13 @@ class BrowserMcpServer {
           if (args.tabId && !targetTab) throw new Error("标签页不属于本次采集");
           const target = params?.name === "browser_navigate" ? String(args.url ?? "") : args.tabId ? targetTab.url : this.runtime.current?.(conversationId)?.contents?.getURL?.();
           if (params?.name !== "browser_tabs" && (!target || !origins.includes(new URL(target).origin))) throw new Error("页面超出本次采集来源");
+        }
+        if (!application && params?.name === "browser_screenshot") {
+          const content = await this.conversationScreenshot(args, conversationId);
+          return { jsonrpc: "2.0", id, result: { content, isError: false } };
+        }
+        if (application && params?.name === "browser_screenshot" && args.screenshotId !== undefined) {
+          throw new Error("采集截图仅支持当前页面");
         }
         const result = await this.invoke(params?.name, args, conversationId, origins);
         if (application && params?.name === "browser_navigate" && !origins.includes(new URL(result.url).origin)) throw new Error("跳转页面超出本次采集来源");
@@ -313,7 +391,7 @@ class BrowserMcpServer {
     if (name === "browser_type" || name === "browser_set_value") {
       const hint = `${args.fieldHint ?? ""}`.toLowerCase();
       if (CREDENTIAL_HINTS.some((word) => hint.includes(word))) {
-        throw new Error("凭据字段不由 AI 填写，请转人工接管");
+        throw new Error("凭据字段请由员工在可见页面上直接填写");
       }
     }
     const ref = name === "browser_type" ? undefined : args.ref;
@@ -339,6 +417,7 @@ class BrowserMcpServer {
     const alwaysAsk = name === "browser_type" || name === "browser_set_value";
     const decision = await this.approvals.request({
       tool: name,
+      tabId: target.tabId,
       site,
       scope: conversationId ?? null,
       alwaysAsk,
@@ -396,7 +475,7 @@ class BrowserMcpServer {
     }
     switch (name) {
       case "browser_navigate":
-        return this.runtime.navigate(String(args.url ?? ""), conversationId);
+        return this.runtime.navigate(String(args.url ?? ""), conversationId, args.mode);
       case "browser_tabs":
         return this.runtime.listTabs(conversationId);
       case "browser_snapshot":

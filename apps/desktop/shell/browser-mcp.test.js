@@ -1,5 +1,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 const { BrowserMcpServer } = require("./browser-mcp");
 
 /** 运行时的替身：只记录每个工具收到了什么参数。 */
@@ -42,9 +45,12 @@ const callTool = (server, name, args, conversationId) => server.handle({
  * 模型只拿到一句错误文本，照样回了"百度首页已经打开了"，而员工看到的浏览器是空白的。
  * 这类"失败被模型描述成成功"的组合，只有在调用层钉住才拦得下来。
  */
-test("每个读工具都把对话标识交给运行时", async () => {
+test("每个读工具都把对话标识交给运行时", async (t) => {
   const runtime = recordingRuntime();
   const server = new BrowserMcpServer(runtime.proxy, alwaysApprove);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cilai-browser-mcp-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  server.setScreenshotDirectory(directory);
   const tools = [
     ["browser_navigate", { url: "https://example.com/" }],
     ["browser_tabs", {}],
@@ -255,4 +261,34 @@ test("独立应用任务只能导航并读取本次来源，拒绝写入和越�
   const normal = (await server.handle(message, "conversation")).result.tools;
   assert.equal(normal.find(tool => tool.name === "browser_navigate").annotations.readOnlyHint, false);
   assert.ok(normal.some(tool => tool.name === "browser_click"));
+});
+
+test("对话截图以原生图片返回并能在同一对话重读", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cilai-browser-snapshots-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const data = Buffer.from("synthetic screenshot").toString("base64");
+  let captures = 0;
+  const runtime = {
+    screenshot: async () => {
+      captures += 1;
+      return { format: "jpeg", data };
+    },
+  };
+  const original = new BrowserMcpServer(runtime);
+  original.setScreenshotDirectory(directory);
+  const capture = await callTool(original, "browser_screenshot", {}, "conversation-a");
+  const [reference, media] = capture.result.content;
+  assert.equal(capture.result.isError, false);
+  assert.deepEqual(media, { type: "image", mimeType: "image/jpeg", data });
+  const screenshotId = reference.text.match(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/)[0];
+  const resumed = new BrowserMcpServer(runtime);
+  resumed.setScreenshotDirectory(directory);
+  assert.deepEqual(
+    (await callTool(resumed, "browser_screenshot", { screenshotId }, "conversation-a")).result,
+    capture.result,
+  );
+  assert.equal((await callTool(resumed, "browser_screenshot", { screenshotId }, "conversation-b")).result.isError, true);
+  assert.equal(captures, 1);
+  await resumed.removeConversationScreenshots(["conversation-a"]);
+  assert.equal((await callTool(original, "browser_screenshot", { screenshotId }, "conversation-a")).result.isError, true);
 });

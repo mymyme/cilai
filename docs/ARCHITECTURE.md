@@ -62,6 +62,10 @@ The private profile database stores shared content versions and an FTS5 trigram 
 
 ## Local MCP isolation
 
+The Office Documents system plugin is stored per local profile. In an active project conversation, the current workspace attachment and plugin revision authorize the run's Office catalog. The official App Server prompts for changes to originals according to the conversation permission mode. Creating a new file or template copy takes the no-overwrite path. A read-only turn has no Office write tools. The renderer can inspect or change the plugin setting through the host allowlist. The file operations are private to the runtime and Local App Server.
+
+The bundled Node worker generates and inspects DOCX, XLSX, and PPTX candidates without receiving a workspace path or model credentials. It receives the selected file's bytes and the operation parameters. LibreOffice uses the pinned original archives for recalculation and layout verification. The Local App Server owns commits and checks the current project attachment, plugin revision, workspace and directory identities, original digest, and stable handle. It journals the proposed candidate and its digest so a repeated operation can reconcile the existing outcome. The runtime registers a file in the conversation only after its version matches the save receipt. Existing read-only previews have their own entry points.
+
 Browser writes capture a single-use target in the desktop shell before requesting approval. The target binds the local profile, conversation, tab, content instance, document revision, address and applicable node or focus. Navigation, tab changes, manual takeover and profile changes invalidate stale targets. The shell checks the target again at approval and immediately before sending input. Site grants remain scoped to the current profile and conversation. Browser waits accept structured read-only conditions, with execution confined to shell-owned DOM queries and a bounded deadline.
 
 Arbitrary local MCP commands on Windows, macOS child-process permission and local-command proxying remain explicitly unavailable where the required isolation cannot be enforced. A Job Object or a process group alone is not a filesystem/network sandbox. The implementation requirements and independent native acceptance criteria are recorded in [MCP sandbox boundaries](MCP_SANDBOX.md).
@@ -130,3 +134,11 @@ Tool settings receive the trusted host-platform result through the existing main
 ## 2026-11-17 个人助理与通用能力增量
 
 新增个人助理协调、个人记录与提醒、正式交付、主动继续、工具范围和应用对话重启。沿用本地资料及按连接授权，企业版仅作只读参考。数据流、线程演进、工具范围及平台边界见[个人助理与通用能力](PERSONAL_ASSISTANT.md)。新增前向迁移为 78、79；实际验证以本轮实施记录为准。
+
+## 对话文件、浏览器与历史恢复
+
+副屏使用当前资料、服务实例和对话确定文件范围。项目目录继续走本地索引；文件使用只读预览票据。目录、内容和成果浮窗分别控制。Electron 管理可见网页与按对话隔离的后台页面，二者共用个人浏览器分区、导航策略和写入审批。导航、对话切换以及人工接管改变执行目标时，待执行的旧操作失效。
+
+原始网页截图保存在个人应用目录，以对话标识核对读取范围。上下文整理沿用当前个人模型连接，整理的流式内容不投影为普通对话回复。线程恢复时，历史附件从本资料的原存储读取，校验路径、大小、格式及导入容量。工具合同变化继续沿用线程代际、绑定修订和历史摘要核对。
+
+助理只在当前对话受理明确的记忆指令，按当前连接的隔离目录交给个人记忆链处理。待补事项绑定原任务及原会话，追加消息复用工作台已有受理回执，原任务失效或送达不确定时不会再次提交。

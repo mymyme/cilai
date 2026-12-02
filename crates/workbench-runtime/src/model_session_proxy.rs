@@ -555,32 +555,34 @@ fn request_is_authorized(request: &Request<Incoming>, state: &ProxyState) -> boo
 
 // 仅输出固定用途标签，不输出可能含调用方数据的原始请求头。
 fn request_purpose(headers: &hyper::HeaderMap) -> Result<&'static str, &'static str> {
-    let metadata_memory = if let Some(header) = headers.get("x-codex-turn-metadata") {
+    let request_kind = if let Some(header) = headers.get("x-codex-turn-metadata") {
         let metadata: Value = serde_json::from_slice(header.as_bytes())
             .map_err(|_| "MODEL_SESSION_PROXY_METADATA_INVALID")?;
         let metadata = metadata
             .as_object()
             .ok_or("MODEL_SESSION_PROXY_METADATA_INVALID")?;
         match metadata.get("request_kind") {
-            Some(kind) => {
-                kind.as_str()
-                    .ok_or("MODEL_SESSION_PROXY_METADATA_INVALID")?
-                    == "memory"
-            }
-            None => false,
+            Some(kind) => match kind.as_str().ok_or("MODEL_SESSION_PROXY_METADATA_INVALID")? {
+                "memory" => Some("memory"),
+                "compaction" => Some("compaction"),
+                _ => None,
+            },
+            None => None,
         }
     } else {
-        false
+        None
     };
     let subagent = headers.get("x-openai-subagent");
     Ok(
-        if metadata_memory
+        if request_kind == Some("memory")
             || headers
                 .get("x-openai-memgen-request")
                 .is_some_and(|value| value == "true")
             || subagent.is_some_and(|value| value == "memory_consolidation")
         {
             "memory"
+        } else if request_kind == Some("compaction") {
+            "compaction"
         } else if subagent.is_some_and(|value| value == "review" || value == "guardian") {
             "review"
         } else if subagent.is_some() {
@@ -626,6 +628,7 @@ async fn forward_request_inner(
         purpose
     };
     let memory_request = purpose == "memory";
+    let publish_conversation_reply = !matches!(purpose, "memory" | "compaction");
     let path = request.uri().path();
     if (!state.active || memory_request)
         && !(memory_request
@@ -893,15 +896,15 @@ async fn forward_request_inner(
         }
     }
     let visible = VisibleReply {
-        reply: (normalize_sse && !memory_request && state.result_contract.is_some())
+        reply: (normalize_sse && publish_conversation_reply && state.result_contract.is_some())
             .then(crate::workbench_result::ReplyStream::default),
-        public: (normalize_sse && !memory_request && state.result_contract.is_some()).then(|| {
+        public: (normalize_sse && publish_conversation_reply && state.result_contract.is_some()).then(|| {
             crate::workbench_result::ReplyStream::for_tool(
                 crate::public_reasoning::TOOL,
                 crate::public_reasoning::FIELD,
             )
         }),
-        progress: (!memory_request).then(|| state.progress.clone()).flatten(),
+        progress: publish_conversation_reply.then(|| state.progress.clone()).flatten(),
     };
     let stream = stream::unfold(
         Some((
@@ -1378,7 +1381,7 @@ mod tests {
         for (metadata, expected) in [
             (r#"{"request_kind":"memory"}"#, Ok("memory")),
             (r#"{"request_kind":"turn"}"#, Ok("foreground")),
-            (r#"{"request_kind":"compaction"}"#, Ok("foreground")),
+            (r#"{"request_kind":"compaction"}"#, Ok("compaction")),
             (r#"{"request_kind":"Memory"}"#, Ok("foreground")),
             (
                 r#"{"request_kind":true}"#,

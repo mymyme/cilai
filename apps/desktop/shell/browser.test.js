@@ -191,7 +191,7 @@ test("员工接手期间拒绝写入，交还后原批准目标仍失效", async
 
 test("同地址刷新期间的旧批准不能执行或建立站点授权", async () => {
   const { runtime } = runtimeWithUi();
-  await runtime.navigate("https://example.com/", "conv");
+  await runtime.navigate("https://example.com/", "conv", "visible");
   const tab = runtime.current("conv");
   let requested;
   const received = new Promise(resolve => { requested = resolve; });
@@ -210,7 +210,7 @@ test("同地址刷新期间的旧批准不能执行或建立站点授权", async
 
 test("切换标签再返回以及坐标命中元素被替换都会拒绝原操作", async () => {
   const { runtime } = runtimeWithUi();
-  await runtime.navigate("https://example.com/a", "conv");
+  await runtime.navigate("https://example.com/a", "conv", "visible");
   const first = runtime.activeIdOf("conv");
   const point = { x: 1, y: 1 };
   const beforeSwitch = await runtime.captureWriteTarget("conv", { point });
@@ -227,7 +227,7 @@ test("切换标签再返回以及坐标命中元素被替换都会拒绝原操�
 
 test("写入文本前重新核对审批时的焦点，变化后不发送输入", async () => {
   const { runtime } = runtimeWithUi();
-  await runtime.navigate("https://example.com/", "conv");
+  await runtime.navigate("https://example.com/", "conv", "visible");
   const { debug } = runtime.current("conv");
   const calls = [];
   let focusMatches = false;
@@ -252,7 +252,7 @@ test("写入文本前重新核对审批时的焦点，变化后不发送输入",
 
 test("等待只接受结构化条件，向页面提交无副作用的固定读取", async () => {
   const { runtime } = runtimeWithUi();
-  await runtime.navigate("https://example.com/", "conv");
+  await runtime.navigate("https://example.com/", "conv", "visible");
   const { debug } = runtime.current("conv");
   const evaluations = [];
   debug.sendCommand = async (method, args) => {

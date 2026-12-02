@@ -1,4 +1,5 @@
 import { defineConfig } from "vitest/config";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -14,6 +15,12 @@ export default defineConfig({
     react(),
     pdfAssets(pdfJsRoot),
   ],
+  resolve: {
+    alias: [{
+      find: /^decode-named-character-reference$/,
+      replacement: createRequire(import.meta.url).resolve("decode-named-character-reference"),
+    }],
+  },
   clearScreen: false,
   build: {
     rolldownOptions: {

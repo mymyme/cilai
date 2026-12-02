@@ -39,7 +39,7 @@ pub(crate) const PRODUCT_IDENTITY_INSTRUCTIONS: &str = "你是词来。对外身
 const COMPACT_PROMPT: &str = "你正在为同一任务做上下文交接。之前的对话将被这份摘要替换，接手的模型只能看到这份摘要和用户的原话，看不到任何工具调用及其输出。请用中文写一份结构化摘要，包含：
 1. 用户目标与约束：用户要完成什么，明确提出的要求、偏好和限制。
 2. 已完成的操作：逐条列出已经执行过的命令、读取或写入过的文件、调用过的工具和业务写入、已登记的产物，写明操作对象和结果（成功、失败或返回的关键数据）。这些操作已经发生，接手后不得重复执行；需要结果时直接引用这里的记录。
-3. 关键数据：后续回答要用到的具体数值、编号、路径和结论，原样保留。
+3. 关键数据：后续回答要用到的具体数值、编号、路径和结论，原样保留。对图片保留原附件和截图编号，可按该编号重新读取原截图。
 4. 未完成事项：还差哪些步骤，下一步具体做什么。
 5. 待确认问题：正在等待用户决定的事项。
 只记录真实发生的事，不要把计划写成已完成的结果。";
@@ -92,6 +92,7 @@ pub(crate) struct CodexHarnessRequest {
     pub execution_nonce: Option<String>,
     pub classification: Option<CodexHarnessClassificationRequest>,
     pub report_result: Option<crate::report_result::ReportResultContract>,
+    pub office_tools: Option<crate::ai_runtime::office::Tools>,
     pub application_result: Option<crate::app_bridge::ApplicationModelTask>,
     pub user_input: String,
     /// 工作台为本轮附加的材料与附件说明，经附加上下文交给模型，不写入用户消息。
@@ -417,12 +418,14 @@ fn personal_tools_definition() -> Value {
 }
 
 fn assistant_tools_definition() -> Value {
-    json!({"name":"cilai_personal_assistant","description":"协调词来工作台的独立执行对话。search 查询标题和正文，空格分隔的多个关键词按全部包含匹配；重试或续接先用 status 核对最近工作，read 读取候选对话，before 用于翻页。status 查询当前工作，search_memory 查询个人记忆，follow 登记已有工作的跟进。交办前完成必要查询和个人记录操作，再调用一次 dispatch 提交本轮全部可执行任务。tasks 中 start 新建工作，continue 续接已定位的原对话。dispatch 处理结束后只能回复，后台自动跟进执行结果。根据逐项回执说明受理情况，部分失败或受理未知时保留真实缺口。dispatch 与 follow 必须携带当前 requestId。reply 用于直接回答简单查询、身份能力或必要澄清，调用后直接回复。",
+    json!({"name":"cilai_personal_assistant","description":"协调词来工作台的独立执行对话。search 查询标题和正文，空格分隔的多个关键词按全部包含匹配；重试或续接先用 status 核对最近工作，read 读取候选对话，before 用于翻页。status 查询当前工作，search_memory 查询个人记忆，update_memory 处理用户本轮明确要求的添加、更正和遗忘，必须携带 requestId、memoryKind 和完整原文 quote。follow 登记已有工作的跟进。交办前完成必要查询和个人记录操作，再调用一次 dispatch 提交本轮全部可执行任务。tasks 中 start 新建工作，continue 续接已定位的原对话。dispatch 处理结束后只能回复，后台自动跟进执行结果。根据逐项回执说明受理情况，部分失败或受理未知时保留真实缺口。dispatch 与 follow 必须携带当前 requestId。reply 用于直接回答简单查询、身份能力或必要澄清，调用后直接回复。",
         "inputSchema":{"type":"object","properties":{
-            "action":{"type":"string","enum":["search","read","status","search_memory","follow","dispatch","reply"]},
+            "action":{"type":"string","enum":["search","read","status","search_memory","update_memory","follow","dispatch","reply"]},
             "requestId":{"type":"string","description":"仅使用当前轮次协调标识。"},
             "query":{"type":"string"},"archived":{"type":"boolean"},"conversationId":{"type":"string"},
             "before":{"type":"string"},
+            "memoryKind":{"type":"string","enum":["remember","correct","forget"]},
+            "quote":{"type":"string","maxLength":1500,"description":"用户在本轮明确提出的记忆指令及对象原话"},
             "tasks":{"type":"array","minItems":1,"items":{"oneOf":[
                 {"type":"object","properties":{
                     "action":{"type":"string","enum":["start"]},
@@ -929,6 +932,7 @@ fn runtime_fingerprint(request: &CodexHarnessRequest) -> String {
         "approval":request.approval_mode,"reviewModel":request.approval_review_model,
         "memory":request.memory_preferences,"memoryModel":request.memory_model,"sandbox":request.sandbox_mode,
         "instructions":request.developer_instructions,"skills":format!("{:?}",request.skills),
+        "office":request.office_tools.as_ref().map(crate::ai_runtime::office::Tools::fingerprint),
         "browserUrl":std::env::var("CILAI_BROWSER_MCP_URL").ok(),
         "browserToken":std::env::var("CILAI_BROWSER_MCP_TOKEN").ok(),
         "userMcp":request.user_mcp.as_ref().map(|broker|json!({"url":broker.url,"bearer":broker.bearer})),
@@ -1186,6 +1190,9 @@ fn prepare_persistent_application_adapter(
         }
         let mut adapter =
             ApplicationToolAdapter::new_local(request.application_write.clone(), validate.clone());
+        if let Some(tools) = &request.office_tools {
+            tools.register(&mut adapter)?;
+        }
         if let Some(scope) = request.application_mcp.as_ref() {
             for tool in &scope.write_tools {
                 adapter.add_write(tool.clone())?;
@@ -1282,6 +1289,25 @@ fn configure_runtime_mcp(
     if let Some((endpoint, _, _)) = request.application_adapter.as_ref() {
         command.env("CILAI_PERSONAL_TOOLS_TOKEN", &request.api_key);
         configure_application_adapter(command, endpoint)?;
+        if let Some(tools) = &request.office_tools {
+            if tools.direct {
+                command.args(["-c", "mcp_servers.cilai_application.omit_tools_from=[]"]);
+            }
+            command.args(["-c", "mcp_servers.cilai_application.tool_timeout_sec=310"]);
+            for (name, automatic) in tools.approval_catalog()? {
+                let policy = if automatic {
+                    "approve"
+                } else {
+                    mcp_tools_approval_mode(&request.approval_mode)
+                };
+                command.args([
+                    "-c",
+                    &format!(
+                        "mcp_servers.cilai_application.tools.{name}.approval_mode=\"{policy}\""
+                    ),
+                ]);
+            }
+        }
     } else if request.application_mcp.as_ref().is_some_and(|scope| {
         !scope.read_tools.is_empty()
             || !scope.tool_names.is_empty()
@@ -1332,6 +1358,13 @@ fn configure_runtime_mcp(
 }
 
 fn browser_mcp_permitted(request: &CodexHarnessRequest) -> bool {
+    if request
+        .office_tools
+        .as_ref()
+        .is_some_and(|tools| tools.only_local_read)
+    {
+        return false;
+    }
     let scope = request.application_mcp.as_ref();
     let browser_origins = scope.is_some_and(|scope| !scope.browser_origins.is_empty());
     browser_origins
@@ -4001,6 +4034,7 @@ fn parse_mcp_tool_approval_request(message: &Value) -> Option<CodexHarnessApprov
         .and_then(|fields| {
             fields
                 .get("url")
+                .or_else(|| fields.get("path"))
                 .or_else(|| fields.get("text"))
                 .or_else(|| fields.get("purpose"))
         })
@@ -4649,6 +4683,10 @@ fn configure_model_connection(
         .args([
             "-c",
             &format!("model_providers.{provider}.stream_max_retries=0"),
+        ])
+        .args([
+            "-c",
+            &format!("model_providers.{provider}.stream_idle_timeout_ms=900000"),
         ]);
     command.args([
         "-c",
@@ -5203,6 +5241,7 @@ mod tests {
             classification: None,
             application_result: None,
             report_result: None,
+            office_tools: None,
             user_input: "first".to_owned(),
             turn_context: String::new(),
             conversation_text: String::new(),
@@ -5466,6 +5505,7 @@ mod tests {
             classification: None,
             application_result: None,
             report_result: None,
+            office_tools: None,
             user_input: "first".to_owned(),
             turn_context: String::new(),
             conversation_text: String::new(),
@@ -6630,6 +6670,7 @@ mod tests {
             classification: None,
             application_result: None,
             report_result: None,
+            office_tools: None,
             user_input: "用户问题".to_owned(),
             turn_context: String::new(),
             conversation_text: "用户：用户问题".to_owned(),
@@ -6897,6 +6938,7 @@ mod tests {
                 }),
                 application_result: None,
                 report_result: None,
+                office_tools: None,
                 user_input: "用户问题".to_owned(),
                 turn_context: format!("历史来源资料：{}", "完整合成历史页面资料".repeat(4_000)),
                 conversation_text: "用户：用户问题".to_owned(),
@@ -7266,6 +7308,7 @@ mod tests {
                     classification: None,
                     application_result: None,
                     report_result: None,
+                    office_tools: None,
                     user_input: "用户问题".to_owned(),
                     turn_context: String::new(),
                     conversation_text: "用户：用户问题".to_owned(),

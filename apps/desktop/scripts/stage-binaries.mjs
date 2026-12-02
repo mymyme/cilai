@@ -9,7 +9,7 @@
 // 按配置分目录，正式暂存不会取到调试配置留下的同名产物。
 // 不从 `target/<profile>` 取——应用服务恰好也落在那里，但 Codex Harness 与 PDF 渲染器
 // 不会，按那里取件会在干净的构建根上取不到件。
-import { cpSync, mkdirSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, mkdirSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, dirname, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -64,6 +64,7 @@ export function buildManifest({ platform, profile, triple, buildRoot }) {
       from: join(sidecarRoot, "codex-runtime"),
       to: "codex-runtime",
     },
+    { from: join(sidecarRoot, "office-runtime"), to: "office-runtime" },
   ];
   if (windows) {
     items.push({ from: join(sidecarRoot, "git"), to: "git" });
@@ -77,7 +78,7 @@ export function buildManifest({ platform, profile, triple, buildRoot }) {
 }
 
 /** 拦截旧 Harness 和目录合并遗留；不删除现场，也不让残留进入新包。 */
-export function assertStagingInventory(items, target) {
+export function assertStagingInventory(items, target, { replacingOffice = false } = {}) {
   const expected = new Set();
   function collect(directory, prefix) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -97,6 +98,7 @@ export function assertStagingInventory(items, target) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       if (prefix === "" && entry.isDirectory() && entry.name.endsWith(".dSYM")) continue;
       const name = posix.join(prefix, entry.name);
+      if (replacingOffice && name === "office-runtime" && entry.isDirectory() && expected.has(name)) continue;
       if (!expected.has(name)) strays.push(name);
       else if (entry.isDirectory()) inspect(join(directory, entry.name), name);
       else if (!entry.isFile()) strays.push(name);
@@ -105,6 +107,33 @@ export function assertStagingInventory(items, target) {
   inspect(target);
   if (strays.length > 0) {
     throw new Error(`随包暂存目录存在清单外残留，请检查并移出后重试：\n${strays.join("\n")}`);
+  }
+}
+
+function stageOfficeRuntime(source, destination) {
+  const replacing = existsSync(destination);
+  if (replacing) {
+    const manifest = join(destination, "third-party.json");
+    assertNoSymlinkPath(manifest);
+    const previous = JSON.parse(readFileSync(manifest, "utf8"));
+    if (!Array.isArray(previous.packages) || !previous.libreOffice?.sha256) {
+      throw new Error("无法确认现有 Office 目录是构建暂存组件");
+    }
+  }
+  const transaction = mkdtempSync(join(dirname(destination), ".office-copy-"));
+  const next = join(transaction, "next");
+  const previous = join(transaction, "previous");
+  try {
+    cpSync(source, next, { recursive: true, errorOnExist: true, force: false });
+    if (replacing) renameSync(destination, previous);
+    try {
+      renameSync(next, destination);
+    } catch (error) {
+      if (replacing) renameSync(previous, destination);
+      throw error;
+    }
+  } finally {
+    if (existsSync(destination) || !existsSync(previous)) rmSync(transaction, { recursive: true, force: true });
   }
 }
 
@@ -149,13 +178,15 @@ function main() {
   }
 
   verifyCodexRuntime(items.find(item => item.to === 'codex-runtime').from, codexRuntimeTarget());
-  assertStagingInventory(items, target);
+  assertStagingInventory(items, target, { replacingOffice: true });
   for (const item of items) {
     assertNoSymlinkPath(item.from);
     const destination = join(target, item.to);
     mkdirSync(dirname(destination), { recursive: true });
-    cpSync(item.from, destination, { recursive: true, force: true });
+    if (item.to === "office-runtime") stageOfficeRuntime(item.from, destination);
+    else cpSync(item.from, destination, { recursive: true, force: true });
   }
+  assertStagingInventory(items, target);
 
   for (const item of items) {
     const size = (statSync(join(target, item.to)).size / 1024 / 1024).toFixed(1);

@@ -98,7 +98,12 @@ test("落地文件名不带目标三元组后缀：业务侧按固定名在同�
   }
 });
 
-test("每个取件路径都能在对应平台的 sidecar 产出脚本里找到写入", () => {
+test("每个取件路径都能在对应构建入口找到写入", async () => {
+  const officePrepare = await readFile(join(projectRoot, "scripts", "prepare-office-runtime.mjs"), "utf8");
+  assert.match(officePrepare, /join\(target, "sidecar", profile\)/);
+  assert.match(officePrepare, /join\(sidecarRoot, "office-runtime"\)/);
+  assert.match(prepareMac, /prepare-office-runtime\.mjs target "\$PROFILE"/);
+  assert.match(prepareWindows, /prepare-office-runtime\.mjs"\) \(Join-Path \$ProjectRoot "target"\) \$BuildProfile/);
   // 产出脚本里三元组是变量而非字面量，因此按各自的变量名还原后再比对
   const cases = [
     ["macOS", mac, prepareMac, macTriple, "$TARGET_TRIPLE"],
@@ -107,6 +112,10 @@ test("每个取件路径都能在对应平台的 sidecar 产出脚本里找到�
   for (const [label, items, script, triple, variable] of cases) {
     for (const item of items) {
       const fileName = item.from.split(/[\\/]/).pop();
+      if (item.to === "office-runtime") {
+        assert.match(item.from, /sidecar[\\/]release[\\/]office-runtime$/);
+        continue;
+      }
       // 宿主服务由 cargo 直接产出，不经 sidecar 脚本
       if (fileName.startsWith("cilai-host-service")) continue;
       const written = fileName.replace(triple, variable);

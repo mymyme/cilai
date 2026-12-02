@@ -256,7 +256,11 @@ pub(crate) fn history_batches(items: &[Value]) -> Result<Vec<Vec<Value>>, String
     let mut bytes = 0;
     for item in items {
         let size = item.to_string().len();
-        if size > LIMIT {
+        let single_image = item["role"] == "user"
+            && item["content"]
+                .as_array()
+                .is_some_and(|parts| parts.len() == 1 && parts[0]["type"] == "input_image");
+        if size > LIMIT && (!single_image || size > crate::context_import::HISTORY_CONTEXT_LIMIT) {
             return Err("history_item_too_large".to_owned());
         }
         if !batch.is_empty() && (batch.len() == 32 || bytes + size > LIMIT) {

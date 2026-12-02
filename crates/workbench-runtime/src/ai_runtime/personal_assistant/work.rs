@@ -226,10 +226,16 @@ fn enrich_tracking_rows(
         .map(|message| message.message_id.as_str())
         .collect();
     for (id, row) in rows {
-        if let Ok(target) = visible_target(state, id) {
+        let target = visible_target(state, id).ok();
+        if let Some(target) = target {
             row["projectName"] = json!(target.context.project_name);
             row["title"] = json!(target.title);
         }
+        row["conversationId"] = json!(
+            target
+                .filter(|target| !target.archived)
+                .map(|target| &target.conversation_id)
+        );
         if let Some(report) = files.get(id.as_str()) {
             row["artifactRunId"] = json!(report.run_id);
             row["artifacts"] = json!(report.artifacts);
@@ -237,7 +243,9 @@ fn enrich_tracking_rows(
         let run_id = row["runId"].as_str();
         let status = row["status"].as_str().unwrap_or_default();
         let operation = row["operationId"].as_str();
-        let reminder = run_id.map(|run| format!("pa-work-input-{run}"));
+        let reminder = run_id
+            .filter(|_| row["waiting"].is_object())
+            .map(|run| format!("pa-work-input-{run}"));
         let message = reminder
             .as_deref()
             .filter(|id| assistant.work_messages.contains_key(*id))
@@ -393,18 +401,21 @@ pub(super) fn messages(
     state: &ManagerState,
     assistant: &AssistantState,
 ) -> Vec<(i64, String, Value)> {
-    let active: HashSet<_> = items(state, assistant)
-        .into_iter()
-        .filter(|item| item["waiting"].is_object())
-        .filter_map(|item| item["runId"].as_str().map(str::to_owned))
-        .collect();
-    let mut messages: Vec<_> = assistant.work_messages.iter().filter(|(_, message)| message.run_id.is_some()).map(|(id, message)| {
-        let active_run = message.run_id.as_deref().filter(|id| active.contains(*id));
-        (message.at, id.clone(), json!({
-            "messageId":id,"conversationId":THREAD,"role":"assistant","content":message.text,
-            "createdAt":message.at,"attachments":[],"workRunId":active_run
-        }))
-    }).collect();
+    let mut messages = Vec::new();
+    for item in items(state, assistant) {
+        let (Some(run_id), Some(waiting)) = (item["runId"].as_str(), item["waiting"].as_object())
+        else {
+            continue;
+        };
+        let id = format!("pa-work-input-{run_id}");
+        if let Some(message) = assistant.work_messages.get(&id) {
+            messages.push((message.at, id.clone(), json!({
+                "messageId":id,"conversationId":THREAD,"role":"assistant","content":message.text,
+                "createdAt":message.at,"attachments":[],"workRunId":run_id,
+                "workInput":{"runId":run_id,"question":waiting["question"],"impact":waiting["impact"]}
+            })));
+        }
+    }
     for message in state
         .persisted
         .runs
@@ -433,9 +444,9 @@ pub(in crate::ai_runtime) fn expected_run(
     if visible_target(state, conversation).is_ok_and(|target| !target.archived)
         && latest_run(state, conversation).is_some_and(|run| {
             run.run_id == run_id
-                && (waiting(run).is_some()
-                    || stored(state)
-                        .is_ok_and(|assistant| recorded_waiting(run, &assistant).is_some()))
+                && stored(state).is_ok_and(|assistant| {
+                    !stopped(&assistant, run) && recorded_waiting(run, &assistant).is_some()
+                })
         })
     {
         Ok(())
@@ -514,11 +525,36 @@ impl AiRuntimeManager {
                 },
             )?
         };
+        args["request"]["content"] = json!(content);
         args["request"]["expectedWorkRunId"] = json!(run_id);
         let dispatch = lock(&self.assistant_dispatch)
             .clone()
             .ok_or("personal_assistant_dispatch_unavailable")?;
-        dispatch(command, &args)
+        let request: MessageSendRequest = serde_json::from_value(args["request"].clone())
+            .map_err(|_| "personal_assistant_work_input_invalid".to_owned())?;
+        let _submission = match self.accept_message_submission(&request)? {
+            SubmissionAcceptance::Recorded(run) => {
+                return Ok(json!({"runId":run.run_id,"conversationId":run.conversation_id}));
+            }
+            SubmissionAcceptance::Accepted(guard) => guard,
+        };
+        let result = dispatch(command, &args);
+        let result = result.map_err(|error| {
+            let state = lock(&self.inner);
+            if persistence_outcome_unknown(&state)
+                || state
+                    .persisted
+                    .messages
+                    .iter()
+                    .any(|message| message.message_id == message_id)
+            {
+                "message_delivery_uncertain".to_owned()
+            } else {
+                error
+            }
+        });
+        self.finish_message_submission(message_id, result.as_ref().err().map(String::as_str));
+        result
     }
 }
 

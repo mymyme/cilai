@@ -217,6 +217,13 @@ const implemented = {
   browser_reload: ({ args }) => browser.reload(args.conversationId ?? null),
   browser_devtools: ({ args }) => browser.toggleDevTools(args.conversationId ?? null),
   browser_state: () => browser.state(),
+  browser_presented_scope: ({ args }) => {
+    const previous = browser.presentedScope;
+    if (browser.setPresentedScope(args.conversationId ?? null) && previous !== null) {
+      browserApprovals.revokeScope(previous);
+    }
+    return null;
+  },
   browser_capture_layout_ready: ({ args, sender }) => {
     if (!sender.getURL().startsWith("app://localhost/")) throw new Error("browser_layout_sender_forbidden");
     return browser.captureLayoutReady(args);
@@ -293,6 +300,20 @@ const implemented = {
     return null;
   },
   "plugin:clipboard-manager|read_text": () => clipboard.readText(),
+  "plugin:clipboard-manager|write_image": ({ args }) => {
+    const data = args?.bytes;
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 8 || data.byteLength > 64 * 1024 * 1024) {
+      throw new Error("clipboard_image_invalid");
+    }
+    const bytes = Buffer.from(data);
+    if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      throw new Error("clipboard_image_invalid");
+    }
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) throw new Error("clipboard_image_invalid");
+    clipboard.writeImage(image);
+    return null;
+  },
 
   /**
    * 目录选择。对话框由壳持有的窗口承载，选中结果只回传路径本身；
@@ -393,7 +414,14 @@ async function dispatch({ command, args }, sender) {
     // 带了审批令牌时才拒绝，等于不带令牌反而放行，与红线正相反。
     throw new Error("浏览器写操作的审批链路尚未接入，暂不受理");
   }
-  if (isDelegatedCommand(command)) return decodeBinary(await service.call(command, args));
+  if (isDelegatedCommand(command)) {
+    const result = decodeBinary(await service.call(command, args));
+    if (command === "ai_conversation_delete") {
+      browser.closeConversations(result.deletedConversationIds);
+      await browserMcp.removeConversationScreenshots(result.deletedConversationIds);
+    }
+    return result;
+  }
   const handler = implemented[command];
   const window = BrowserWindow.fromWebContents(sender);
   if (!handler) {

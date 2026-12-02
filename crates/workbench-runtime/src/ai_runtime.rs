@@ -20,6 +20,7 @@ mod conversation_session;
 mod maintenance;
 mod memory_reset;
 mod native_record_check;
+pub(crate) mod office;
 mod personal_memory;
 mod personal_page_confirmation;
 #[cfg(test)]
@@ -110,7 +111,6 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const MAX_MESSAGE_CHARS: usize = 20_000;
 const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_CHUNK_BYTES: usize = 256 * 1024;
-const MAX_MESSAGE_ATTACHMENTS: usize = 8;
 const MAX_VIDEO_SECONDS: f64 = 60.0;
 const MAX_LOG_LINES: usize = 80;
 const MAX_EVENT_DETAIL_BYTES: usize = 12 * 1024;
@@ -2343,6 +2343,7 @@ impl AiRuntimeManager {
                 developer_instructions,
                 classification: None,
                 report_result: None,
+                office_tools: None,
                 application_result: None,
                 user_input: handoff_prompt.to_owned(),
                 turn_context: prompt.to_owned(),
@@ -3181,17 +3182,8 @@ impl AiRuntimeManager {
                 .ok_or_else(|| "ai_attachment_not_found".to_owned())?;
             (data_dir, local_path)
         };
-        let attachment_root = data_dir
-            .join("attachments")
-            .canonicalize()
-            .map_err(|error| format!("ai_attachment_read_failed:{error}"))?;
-        let canonical_path = local_path
-            .canonicalize()
-            .map_err(|error| format!("ai_attachment_read_failed:{error}"))?;
-        if !canonical_path.starts_with(&attachment_root) {
-            return Err("ai_attachment_path_invalid".to_owned());
-        }
-        fs::read(canonical_path).map_err(|error| format!("ai_attachment_read_failed:{error}"))
+        fs::read(stored_attachment_path(&data_dir, &local_path)?)
+            .map_err(|error| format!("ai_attachment_read_failed:{error}"))
     }
 
     #[must_use]
@@ -4376,11 +4368,11 @@ impl AiRuntimeManager {
             && !plan.cross_runtime_fork
             && let (Some(thread), Some(before)) =
                 (&plan.native_thread_id, &plan.fork_before_turn_id)
-            && let Some(history) = state
-                .codex_threads
-                .as_ref()
-                .ok_or("codex_thread_service_unavailable")?
-                .imported_context_before(thread, before)?
+            && let Some(history) = service_for_runtime_scope(
+                &state,
+                &thread_state.as_ref().ok_or("thread_binding_invalid")?["binding"]["runtimeScope"],
+            )?
+            .imported_context_before(thread, before)?
         {
             plan.workbench_history_fork = history.synthetic;
             plan.workbench_history = history.display;
@@ -6213,7 +6205,7 @@ impl AiRuntimeManager {
         } else {
             None
         };
-        let turn_context = input.turn_context.clone();
+        let mut turn_context = input.turn_context.clone();
         let application_tools = proxy.bind_run(&input.run_id)?;
         proxy.configure_conversation_contract(
             &input.run_id,
@@ -6269,7 +6261,30 @@ impl AiRuntimeManager {
             }
             Ok(())
         });
+        let office_tools = if assistant
+            || input.planning
+            || input.automation_ticket.is_some()
+            || input.application_mcp.is_some()
+        {
+            None
+        } else {
+            office::Tools::for_conversation(
+                self,
+                conversation,
+                &input.run_id,
+                &input.approval_mode,
+                &input.user_input,
+                Arc::clone(&validate_scope),
+            )?
+        };
+        if office_tools.as_ref().is_some_and(|tools| tools.direct) {
+            turn_context.push_str("\n本轮的本地 Office 文件使用当前项目的 Office 文档工具。用户提供的截图直接作为本轮图像输入。明确文件名时直接新建，遇到同名文件不得覆盖。修改原件使用当前对话的审批策略，追加 Excel 行使用追加工具。读取后按实际保存回执分别说明新建、修改、失败或等待确认的文件。不要把已经拒绝或未确认的操作写成完成，也不要用命令绕过文件审批。");
+        }
+        let office_read_only = office_tools
+            .as_ref()
+            .is_some_and(|tools| tools.only_local_read);
         let user_mcp = user_mcp_snapshot
+            .filter(|_| !office_read_only)
             .map(|snapshot| {
                 self.start_user_mcp_broker(&input.run_id, snapshot, Arc::clone(&validate_scope))
             })
@@ -6386,6 +6401,7 @@ impl AiRuntimeManager {
                     ),
                 application_result: None,
                 report_result: None,
+                office_tools,
                 user_input: input.user_input,
                 turn_context,
                 conversation_text: input.conversation_text,
@@ -6407,6 +6423,8 @@ impl AiRuntimeManager {
                             ),
                         )
                     }
+                } else if office_read_only {
+                    None
                 } else {
                     input
                         .application_mcp
@@ -6670,6 +6688,16 @@ impl AiRuntimeManager {
         output_root: &str,
         reported_path: &str,
     ) -> Result<String, String> {
+        self.record_file_artifact(run_id, output_root, reported_path, None)
+    }
+
+    fn record_file_artifact(
+        &self,
+        run_id: &str,
+        output_root: &str,
+        reported_path: &str,
+        expected_digest: Option<&str>,
+    ) -> Result<String, String> {
         let canonical = existing_artifact_path(output_root, reported_path)?;
         let stored_path = canonical.to_string_lossy().into_owned();
         let mut state = lock(&self.inner);
@@ -6697,6 +6725,20 @@ impl AiRuntimeManager {
             return Err("tool_scope_denied".into());
         }
         artifact_versions::freeze(&data_dir, &mut artifact)?;
+        if expected_digest.is_some_and(|expected| {
+            artifact
+                .version
+                .as_ref()
+                .is_none_or(|version| version.digest != expected)
+        }) {
+            fs::remove_dir_all(
+                data_dir
+                    .join("artifact-versions")
+                    .join(&artifact.artifact_id),
+            )
+            .map_err(|_| "ai_artifact_snapshot_cleanup_failed")?;
+            return Err("office_saved_file_changed".into());
+        }
         if run.artifacts.iter().any(|current| {
             current.path == artifact.path
                 && current.version.as_ref().map(|item| &item.digest)
@@ -7584,6 +7626,62 @@ fn public_attachment(attachment: &MessageAttachment) -> MessageAttachment {
     result
 }
 
+fn stored_attachment_path(data_dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let root = data_dir
+        .join("attachments")
+        .canonicalize()
+        .map_err(|_| "ai_attachment_read_failed")?;
+    let path = path
+        .canonicalize()
+        .map_err(|_| "ai_attachment_read_failed")?;
+    if !path.starts_with(root) {
+        return Err("ai_attachment_path_invalid".to_owned());
+    }
+    Ok(path)
+}
+
+pub(crate) fn read_historical_image(
+    data_dir: &Path,
+    attachment: &MessageAttachment,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if attachment.media_type != "image"
+        || attachment_media_type(&attachment.mime_type)? != "image"
+        || !(1..=MAX_ATTACHMENT_BYTES).contains(&attachment.size_bytes)
+    {
+        return Err("ai_attachment_invalid".to_owned());
+    }
+    if attachment.size_bytes > max_bytes as u64 {
+        return Err("ai_context_import_too_large".to_owned());
+    }
+    let path = stored_attachment_path(data_dir, Path::new(&attachment.local_path))?;
+    let metadata = fs::metadata(&path).map_err(|_| "ai_attachment_read_failed")?;
+    if !metadata.is_file() || metadata.len() != attachment.size_bytes {
+        return Err("ai_attachment_size_invalid".to_owned());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(attachment.size_bytes + 1).read_to_end(&mut bytes))
+        .map_err(|_| "ai_attachment_read_failed")?;
+    if bytes.len() as u64 != attachment.size_bytes {
+        return Err("ai_attachment_size_invalid".to_owned());
+    }
+    if !image_header_matches_mime(&bytes, &attachment.mime_type) {
+        return Err("ai_attachment_content_invalid".to_owned());
+    }
+    Ok(bytes)
+}
+
+fn image_header_matches_mime(bytes: &[u8], mime: &str) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
 fn validate_attachment_file(attachment: &MessageAttachment) -> Result<(), String> {
     if attachment.media_type == "document" {
         let bytes =
@@ -7623,11 +7721,7 @@ fn validate_attachment_file(attachment: &MessageAttachment) -> Result<(), String
         let read = file
             .read(&mut header)
             .map_err(|error| format!("ai_attachment_read_failed:{error}"))?;
-        let valid = header[..read].starts_with(b"\x89PNG\r\n\x1a\n")
-            || header[..read].starts_with(&[0xff, 0xd8, 0xff])
-            || header[..read].starts_with(b"GIF87a")
-            || header[..read].starts_with(b"GIF89a")
-            || (read >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP");
+        let valid = image_header_matches_mime(&header[..read], &attachment.mime_type);
         return valid
             .then_some(())
             .ok_or_else(|| "ai_attachment_content_invalid".to_owned());
@@ -8891,8 +8985,27 @@ fn personal_model_service_error(error: &str, stderr_tail: &[String]) -> Option<S
 /// 持续线程在运行中途失败时的说明。只看本轮错误本身：兜底分支取的是运行时最后一行
 /// 日志，这类错误若落到那里，会被与之无关的日志顶替，员工只看到一行英文。
 fn persistent_thread_error_message(error: &str) -> Option<String> {
+    if let Some((_, detail)) = error.split_once("history_attachment_restore_failed:") {
+        let message = match detail.split(':').next().unwrap_or_default() {
+            "ai_attachment_read_failed" => "历史图片无法读取，请检查原附件是否仍可访问。",
+            "ai_attachment_content_invalid" | "ai_attachment_size_invalid" => {
+                "历史图片的内容或大小与记录不符，请核对原附件。"
+            }
+            "ai_attachment_path_invalid" => "历史图片不在当前资料的附件目录内。",
+            "ai_context_import_too_large" => "历史图片超过接续容量，请在新对话中分批继续。",
+            _ => "历史图片无法核对，请检查原附件。",
+        };
+        return Some(format!(
+            "{message}已暂停发送并保留原对话。\n错误代码：history_attachment_restore_failed"
+        ));
+    }
     [
         ("thread_owner_busy", "上一轮仍在收尾", "请稍后继续。"),
+        (
+            "ai_context_import_too_large",
+            "历史上下文超过接续容量",
+            "已暂停发送并保留原对话。",
+        ),
         (
             "thread_owner_recovery_required",
             "上一轮执行状态待核验",
@@ -9010,6 +9123,11 @@ fn public_harness_error(error: &str, stderr_tail: &[String]) -> Option<String> {
             "AI-REQ-003",
             "输入内容超过模型限制",
             "当前对话内容超过所选模型可处理的范围。请新建对话继续，或换用上下文更大的模型；如只是本次输入过长，缩短后重试。",
+        ),
+        (
+            "AI-REQ-006",
+            "本轮图片数量超过模型上限",
+            "本轮与历史中的图片合计超过所选模型的上限。请减少图片或分批处理。",
         ),
         (
             "AI-AUTH-001",

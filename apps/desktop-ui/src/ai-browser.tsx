@@ -118,6 +118,7 @@ export function AiBrowserPanel(props: {
   open: boolean;
   /** 员工拖出来的宽度。真正生效的宽度由布局裁剪，这里只负责把拖动结果报回去。 */
   width: number;
+  embedded?: boolean;
   onWidthChange: (width: number, persist: boolean) => void;
   onClose: () => void;
 }) {
@@ -128,6 +129,10 @@ export function AiBrowserPanel(props: {
   const [error, setError] = useState<string | null>(null);
   const { driver } = props.state;
   const conversationId = props.conversationId;
+  const presented = props.open ? conversationId : null;
+  useEffect(() => {
+    void invoke("browser_presented_scope", { conversationId: presented }).catch(error => setError(String(error)));
+  }, [presented]);
   // 只呈现本次对话开出来的标签。其余标签仍在文档里跑着，切回去就还在
   const tabs = props.state.tabs.filter((tab) => tab.conversationId === conversationId);
   const activeId = props.state.activeByConversation[String(conversationId)] ?? null;
@@ -285,7 +290,7 @@ export function AiBrowserPanel(props: {
       className={`ai-browser${resizing ? " is-resizing" : ""}`}
       data-driver={driver}
       data-open={props.open}>
-      <div
+      {!props.embedded ? <div
         aria-label="调整浏览器宽度"
         aria-orientation="vertical"
         aria-valuemax={maxAiBrowserWidth}
@@ -297,7 +302,7 @@ export function AiBrowserPanel(props: {
         onPointerDown={startResize}
         role="separator"
         tabIndex={0}
-        title="拖动调整浏览器宽度；双击恢复默认宽度"/>
+        title="拖动调整浏览器宽度；双击恢复默认宽度"/> : null}
       <header className="ai-browser__tabs">
         {tabs.map((tab) => (
           <button

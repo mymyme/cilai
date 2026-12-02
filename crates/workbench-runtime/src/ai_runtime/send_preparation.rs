@@ -1,6 +1,6 @@
 use super::{
     AiRuntimeManager, Conversation, ConversationCreateRequest, ConversationMessage,
-    MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_CHARS, ManagerState, MessageAttachment,
+    MAX_MESSAGE_CHARS, ManagerState, MessageAttachment,
     MessageRegenerationEdit, MessageSendRequest, ModelInfo, automation_lifecycle,
     auxiliary_execution, build_model_classification_instructions, build_model_harness_instructions,
     data_dir_for_state, default_tool_permissions, lock, merge_message_materials,
@@ -206,9 +206,6 @@ impl<'a> LockedPreparation<'a> {
     ) -> Result<Vec<MessageAttachment>, String> {
         let state = self.state;
         let request = self.request;
-        if request.attachment_ids.len() > MAX_MESSAGE_ATTACHMENTS {
-            return Err("ai_attachment_count_exceeded".to_owned());
-        }
         let requested_attachments = if retrying {
             Vec::new()
         } else {
